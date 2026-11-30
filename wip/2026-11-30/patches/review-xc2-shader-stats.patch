@@ -1,0 +1,101 @@
+diff --git a/.github/workflows/python-tests.yml b/.github/workflows/python-tests.yml
+index 09bf939..3b617da 100644
+--- a/.github/workflows/python-tests.yml
++++ b/.github/workflows/python-tests.yml
+@@ -72,3 +72,5 @@ jobs:
+         env:
+           CC: clang
+         run: python tests/input_key_move_test.py
++      - name: Check graphics summary failure counts without a GPU
++        run: python tests/gfx_stats_test.py
+diff --git a/runtime/gfx_null.c b/runtime/gfx_null.c
+index 5314337..d6ab04b 100644
+--- a/runtime/gfx_null.c
++++ b/runtime/gfx_null.c
+@@ -20,7 +20,7 @@ GfxStats gfx_stats(void) {
+     s.nvn_distinct = __atomic_load_n(&gfx_counters.nvn_distinct, __ATOMIC_RELAXED);
+     s.unimplemented = __atomic_load_n(&gfx_counters.unimplemented, __ATOMIC_RELAXED);
+     s.validation_errors = __atomic_load_n(&gfx_counters.validation_errors, __ATOMIC_RELAXED);
+-    s.shader_failures = __atomic_load_n(&gfx_counters.shader_failures, __ATOMIC_RELAXED);
++    s.shader_failures = gfx_shader_failures();
+     s.draws_skipped = __atomic_load_n(&gfx_counters.draws_skipped, __ATOMIC_RELAXED);
+     return s;
+ }
+diff --git a/runtime/gfx_shader.c b/runtime/gfx_shader.c
+index 7b0fa9a..d839352 100644
+--- a/runtime/gfx_shader.c
++++ b/runtime/gfx_shader.c
+@@ -1077,7 +1077,7 @@ int gfx_shader_raw_request(const char *line, char *reply, size_t reply_size) {
+     return ok;
+ }
+ 
+-uint64_t gfx_shader_failures(void) { return (uint64_t)n_failures; }
++uint64_t gfx_shader_failures(void) { return (uint64_t)__atomic_load_n(&n_failures, __ATOMIC_RELAXED); }
+ uint64_t gfx_shader_requests(void) { return (uint64_t)n_requests; }   // lines sent to the service
+ uint64_t gfx_shader_cache_hits(void) { return (uint64_t)n_hits; }     // gets answered from memory or disk
+ 
+diff --git a/tests/gfx_stats_test.py b/tests/gfx_stats_test.py
+new file mode 100644
+index 0000000..6e86c73
+--- /dev/null
++++ b/tests/gfx_stats_test.py
+@@ -0,0 +1,59 @@
++"""Check the real graphics summary reads the translator's failure count, without game files or a GPU."""
++import os
++from pathlib import Path
++import shutil
++import subprocess
++import tempfile
++import unittest
++
++ROOT = Path(__file__).resolve().parents[1]
++FIXTURE = r'''
++#include <stdio.h>
++#include <stdlib.h>
++#include "gfx.h"
++#include "host.h"
++#include "nvn_api.h"
++static uint64_t failures;
++uint64_t gfx_shader_failures(void) { return failures; }
++// COFF keeps the backend table with this translation unit. These callbacks must not run in a summary query.
++const GfxBackend gfx_vulkan_backend = {0};
++const RtConfig *rt_config(void) { abort(); }
++const GfxBackend *rec_wrap(const GfxBackend *b) { (void)b; abort(); }
++const pool_t *nvn_pool_find(uint64_t a, uint64_t n) { (void)a; (void)n; abort(); }
++uint64_t kern_now_ns(void) { abort(); }
++_Noreturn void rt_fatal(const char *fmt, ...) { (void)fmt; abort(); }
++int main(int argc, char **argv) {
++    if (argc != 2) return 2;
++    failures = strtoull(argv[1], NULL, 0);
++    GfxStats stats = gfx_stats();
++    printf("producer %llu summary %llu\n", (unsigned long long)failures,
++           (unsigned long long)stats.shader_failures);
++    return stats.shader_failures != failures;
++}
++'''
++
++
++class GraphicsStatsTest(unittest.TestCase):
++    def test_translator_failures_reach_the_summary(self):
++        default = r'C:\msys64\ucrt64\bin\clang.exe' if os.name == 'nt' else 'clang'
++        cc = shutil.which(os.environ.get('CC', default))
++        if not cc:
++            self.skipTest('Clang required')
++        with tempfile.TemporaryDirectory(prefix='xc2 stats ') as tmp:
++            tmp = Path(tmp)
++            fixture, exe = tmp/'fixture.c', tmp/('stats.exe' if os.name == 'nt' else 'stats')
++            fixture.write_text(FIXTURE)
++            source = os.environ.get('GFX_STATS_SOURCE', str(ROOT/'runtime/gfx_null.c'))
++            built = subprocess.run([cc, '-O2', '-march=x86-64', '-ffunction-sections', '-fdata-sections',
++                                    '-fuse-ld=lld', '-Wl,--gc-sections', '-I', str(ROOT/'runtime'),
++                                    str(fixture), source, '-o', str(exe), *([] if os.name == 'nt' else ['-lm'])],
++                                   capture_output=True, text=True, timeout=60)
++            self.assertEqual(built.returncode, 0, built.stdout+built.stderr)
++            for count in (0, 1, 7, (1 << 32) + 5):
++                with self.subTest(failures=count):
++                    run = subprocess.run([str(exe), str(count)], capture_output=True, text=True, timeout=10)
++                    self.assertEqual(run.returncode, 0, run.stdout+run.stderr)
++
++
++if __name__ == '__main__':
++    unittest.main()

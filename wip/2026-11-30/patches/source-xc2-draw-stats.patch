@@ -1,0 +1,279 @@
+diff --git a/docs/building.md b/docs/building.md
+index 18135e8..5325ba2 100644
+--- a/docs/building.md
++++ b/docs/building.md
+@@ -258,6 +258,12 @@ with `XC2_FSR_BUILTIN=1`. The built-in effects come from AMD's FidelityFX SDK 1.
+ the folders it needs with git, applies `tools\ffx_sdk.patch` and compiles the shaders with glslangValidator
+ (`tools\ffx_sdk.py`, into `toolchain\`).
+ 
++`--probe-draw-stats` checks omitted-draw accounting without game data or Vulkan device commands. The run summary's
++`draws skipped` counts nonempty replay draw commands that record no Vulkan draw: intentional render-disable or
++scissor culls count too, as do missing shaders, pending pipelines and unsupported inputs. Empty direct draws and
++dispatches are excluded. An indirect draw is counted as recorded even if its GPU-side count is zero. This measures
++replay command omission, not fragment coverage, GPU-side culling, or rendering correctness.
++
+ AMD's FSR libraries: `tools\build_game.py` copies what it finds next to `xc2.exe` for a developer build, from
+ `build\ffx-sdk-2.4.0\Kits\FidelityFX\signedbin\` or `build\ffx-dlls\`: `amd_fidelityfx_loader_vk.dll`,
+ `amd_fidelityfx_upscaler_vk.dll`, `amd_fidelityfx_framegeneration_vk.dll`. `tools\make_release.py` downloads the same
+diff --git a/runtime/gfx.h b/runtime/gfx.h
+index 1b8e413..2a747c7 100644
+--- a/runtime/gfx.h
++++ b/runtime/gfx.h
+@@ -157,6 +157,9 @@ uint64_t nvn_proc_address(const char *name);               // synthetic host add
+ // ---- statistics and frames (nvn_api_*.c, vk_*.c; boot.c prints them)
+ typedef struct { uint64_t frames, nvn_calls, nvn_distinct, unimplemented, validation_errors, shader_failures,
+                  draws_skipped; } GfxStats;
++// draws_skipped counts nonempty replay draw commands that recorded no Vulkan draw, including intentional render
++// disable/scissor culls, unavailable shaders/pipelines and unsupported inputs. Empty direct draws are excluded;
++// an indirect command that records a Vulkan draw is not skipped even when its GPU-side count is zero.
+ GfxStats gfx_stats(void);
+ void rt_frame_presented(const tex_t *t, uint64_t n);       // boot.c: --frames N ends the run after the Nth present
+                                                            // (saves --shot first through read_texels)
+diff --git a/runtime/host.h b/runtime/host.h
+index 10ef51b..45084c6 100644
+--- a/runtime/host.h
++++ b/runtime/host.h
+@@ -343,6 +343,7 @@ void rt_boot(void);                                        // boot.c
+ int probe_cfg(void);                                       // cfg_probe.c
+ int probe_loader(void), probe_kernel(void), probe_ipc(void), probe_services(void), probe_fs(void);
+ int probe_gfx_abi(void);                                   // gfx_abi_probe.c
++int probe_draw_stats(void);                                // vk_exec_probe.c: no GPU commands
+ int probe_vkdevice(void);                                 // vk_device.c
+ int probe_fsr(void);                                      // vk_fsr3.c: the upscaler without the game
+ int probe_nvn(void), probe_nvn_tex(void);                  // nvn_probe.c, nvn_tex_probe.c
+diff --git a/runtime/main.c b/runtime/main.c
+index 704ad3a..5fcc981 100644
+--- a/runtime/main.c
++++ b/runtime/main.c
+@@ -561,7 +561,7 @@ static int usage(const char *argv0) {
+     fprintf(stderr, "usage: %s [--exefs DIR] [--romfs DIR] [--profile DIR] [--selftest | --probe-loader | "
+                     "--probe-cfg | --probe-kernel | --probe-ipc | --probe-services | --probe-fs | --probe-gfx-abi | "
+                     "--probe-nvn | --probe-nvn-tex | --probe-window | --probe-shader | --probe-vkmem | "
+-                    "--probe-vkexec | --probe-astc | --probe-fsr | --probe-movie | --probe-mods | --prepare-shaders | --warm-shaders | --boot |--seconds S [--shot PNG]]\n", argv0);
++                    "--probe-vkexec | --probe-draw-stats | --probe-astc | --probe-fsr | --probe-movie | --probe-mods | --prepare-shaders | --warm-shaders | --boot |--seconds S [--shot PNG]]\n", argv0);
+     return 2;
+ }
+ 
+@@ -705,6 +705,7 @@ int main(int argc, char **argv) {
+     if (!strcmp(mode, "--probe-shader")) return probe_shader();
+     if (!strcmp(mode, "--probe-vkmem")) return probe_vkmem();
+     if (!strcmp(mode, "--probe-vkexec")) return probe_vkexec();
++    if (!strcmp(mode, "--probe-draw-stats")) return probe_draw_stats();
+     if (!strcmp(mode, "--probe-astc")) return probe_astc();
+     if (!strcmp(mode, "--probe-vkdevice")) return probe_vkdevice();
+     if (!strcmp(mode, "--probe-fsr")) return probe_fsr();
+diff --git a/runtime/vk_exec_draw.c b/runtime/vk_exec_draw.c
+index 38ae5d3..c0f2027 100644
+--- a/runtime/vk_exec_draw.c
++++ b/runtime/vk_exec_draw.c
+@@ -2301,6 +2301,10 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
+ 
+ // ---- draws
+ 
++// The replay records draws under the submit lock, as it does the other binding state in this file.
++// Count commands that record no Vulkan draw; GPU-side indirect counts and fragment coverage are not observable here.
++static uint64_t draw_calls_recorded;
++
+ static void bind_pipeline(VkExec *ex, VkPipelineBindPoint bp, VkPipeline p) {
+     int k = bp == VK_PIPELINE_BIND_POINT_COMPUTE;
+     if (B.pipe[k] == p) return;
+@@ -2785,6 +2789,7 @@ static int quad_split(VkExec *ex, const uint32_t *corner, uint32_t q, uint32_t i
+     vkCmdBindVertexBuffers2(ex->cb, va.stream, 1, &vb, &vo, &sz, vk_pipeline_vertex_input_dynamic() ? NULL : &st);
+     vkCmdBindIndexBuffer(ex->cb, ib, io_, VK_INDEX_TYPE_UINT32);
+     vkCmdDrawIndexed(ex->cb, ni, 1, 0, 0, base_instance);
++    draw_calls_recorded++;
+     ex->recorded += 3;
+     B.vb_valid = 0;   // the next draw binds the game's vertex buffers again
+     static int told;
+@@ -2803,6 +2808,7 @@ static void op_draw(VkExec *ex, const p_draw *d) {
+         uint64_t bytes = xfb_begin(ex, (uint64_t)n * inst, &sp);
+         if (!bytes) return;
+         vkCmdDraw(ex->cb, n, inst, first, (uint32_t)d->base_instance);
++        draw_calls_recorded++;
+         ex->recorded++;
+         xfb_end(ex, &sp, bytes);
+         return;
+@@ -2824,6 +2830,7 @@ static void op_draw(VkExec *ex, const p_draw *d) {
+         bind_index(ex, ix, sizeof *ix * 6 * q, VK_INDEX_TYPE_UINT32);
+         free(ix);
+         vkCmdDrawIndexed(ex->cb, 6 * q, inst, 0, 0, (uint32_t)d->base_instance);
++        draw_calls_recorded++;
+     } else if (d->prim == NVN_DRAW_PRIMITIVE_LINE_LOOP && n >= 2) {   // a strip that returns to its first vertex
+         uint32_t *ix = malloc(sizeof *ix * (n + 1));
+         if (!ix) rt_fatal("vk: out of memory");
+@@ -2832,8 +2839,10 @@ static void op_draw(VkExec *ex, const p_draw *d) {
+         bind_index(ex, ix, sizeof *ix * (n + 1), VK_INDEX_TYPE_UINT32);
+         free(ix);
+         vkCmdDrawIndexed(ex->cb, n + 1, inst, 0, 0, (uint32_t)d->base_instance);
++        draw_calls_recorded++;
+     } else {
+         vkCmdDraw(ex->cb, n, inst, first, (uint32_t)d->base_instance);
++        draw_calls_recorded++;
+     }
+     ex->recorded++;
+ }
+@@ -2897,6 +2906,7 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
+         free(ix);
+         vkCmdDrawIndexed(ex->cb, 6 * q, d->instances > 0 ? (uint32_t)d->instances : 1, 0, d->base_vertex,
+                          (uint32_t)d->base_instance);
++        draw_calls_recorded++;
+         ex->recorded++;
+         return;
+     }
+@@ -2999,6 +3009,7 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
+     }
+     vkCmdDrawIndexed(ex->cb, (uint32_t)d->count, d->instances > 0 ? (uint32_t)d->instances : 1, 0, d->base_vertex,
+                      (uint32_t)d->base_instance);
++    draw_calls_recorded++;
+     ex->recorded++;
+ }
+ 
+@@ -3020,6 +3031,7 @@ static void op_draw_idx_ind(VkExec *ex, const p_draw_idx_ind *d) {
+     VK_MEM_USE(ib, ib.avail);   // the index count is the GPU's: the rest of the pool
+     vkCmdBindIndexBuffer(ex->cb, ib.buffer, ib.offset, d->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
+     vkCmdDrawIndexedIndirect(ex->cb, ip.buffer, ip.offset, 1, sizeof(VkDrawIndexedIndirectCommand));
++    draw_calls_recorded++;
+     ex->recorded += 2;
+     vk_mem_count(ip.cls, VK_MUSE_IND, sizeof(VkDrawIndexedIndirectCommand));
+     VK_MEM_BOUND(ip);
+@@ -3116,6 +3128,10 @@ static void bind_handles(uint64_t *dst, int cap, const p_bind_handles *b) {
+ }
+ 
+ void vk_exec_op_draw(VkExec *ex, uint32_t op, const void *payload) {
++    uint64_t before = draw_calls_recorded;
++    int draw = op == OP_DRAW ? ((const p_draw *)payload)->count > 0
++             : op == OP_DRAW_IDX ? ((const p_draw_idx *)payload)->count > 0
++             : op == OP_DRAW_IDX_IND;
+     switch (op) {
+     case OP_BIND_PROGRAM: {
+         const p_bind_program *b = payload;
+@@ -3237,4 +3253,6 @@ void vk_exec_op_draw(VkExec *ex, uint32_t op, const void *payload) {
+     case OP_DISPATCH_IND: op_dispatch_ind(ex, payload); break;
+     default: rt_fatal("vk: op %s is not a draw op", nvn_op_name(op));
+     }
++    if (draw && before == draw_calls_recorded)
++        __atomic_fetch_add(&gfx_counters.draws_skipped, 1, __ATOMIC_RELAXED);
+ }
+diff --git a/runtime/vk_exec_probe.c b/runtime/vk_exec_probe.c
+index d073161..35627b4 100644
+--- a/runtime/vk_exec_probe.c
++++ b/runtime/vk_exec_probe.c
+@@ -49,6 +49,42 @@ static void write_word(void *arg) {
+ 
+ static long ran_now(void) { return __atomic_load_n(&nran, __ATOMIC_ACQUIRE); }
+ 
++// No device or game data: these replay paths return before recording Vulkan commands.
++int probe_draw_stats(void) {
++    VkExec ex = {.render_disabled = 1};
++    uint64_t initial = gfx_stats().draws_skipped;
++    p_draw direct = {.prim = NVN_DRAW_PRIMITIVE_TRIANGLES, .count = 0, .instances = 1};
++    p_draw_idx indexed = {.prim = NVN_DRAW_PRIMITIVE_TRIANGLES, .count = 0,
++                         .itype = NVN_INDEX_TYPE_UNSIGNED_SHORT, .instances = 1};
++    vk_exec_op_draw(&ex, OP_DRAW, &direct);
++    vk_exec_op_draw(&ex, OP_DRAW_IDX, &indexed);
++    if (gfx_stats().draws_skipped != initial) {
++        printf("probe-draw-stats: FAILED (empty direct draws counted as skipped)\n");
++        return 1;
++    }
++    direct.count = indexed.count = 3;
++    vk_exec_op_draw(&ex, OP_DRAW, &direct);
++    vk_exec_op_draw(&ex, OP_DRAW_IDX, &indexed);
++    indexed.itype = 7;
++    vk_exec_op_draw(&ex, OP_DRAW_IDX, &indexed);
++    p_draw_idx_ind indirect = {.prim = NVN_DRAW_PRIMITIVE_TRIANGLES, .itype = NVN_INDEX_TYPE_UNSIGNED_BYTE};
++    vk_exec_op_draw(&ex, OP_DRAW_IDX_IND, &indirect);
++    uint64_t expected = initial + 4, actual = gfx_stats().draws_skipped;
++    if (actual != expected) {
++        printf("probe-draw-stats: FAILED (expected %llu skipped commands, got %llu)\n",
++               (unsigned long long)expected, (unsigned long long)actual);
++        return 1;
++    }
++    p_dispatch empty_dispatch = {0};
++    vk_exec_op_draw(&ex, OP_DISPATCH, &empty_dispatch);
++    if (gfx_stats().draws_skipped != expected) {
++        printf("probe-draw-stats: FAILED (dispatch changed the draw counter)\n");
++        return 1;
++    }
++    printf("probe-draw-stats: passed (2 empty draws excluded, 4 omitted draw commands counted, dispatch excluded; no GPU commands)\n");
++    return 0;
++}
++
+ static int test_sync(const GfxBackend *b, uint8_t *guest, uint64_t *first, uint64_t *last) {
+     // An empty recording as the front end hands it over: {OP_BEGIN, OP_END}.
+     static op_hdr empty[2] = {{OP_BEGIN, sizeof(op_hdr)}, {OP_END, sizeof(op_hdr)}};
+diff --git a/tools/data/expected-xc2-jp-1.0.0.json b/tools/data/expected-xc2-jp-1.0.0.json
+index 7ef31f0..406b3a1 100644
+--- a/tools/data/expected-xc2-jp-1.0.0.json
++++ b/tools/data/expected-xc2-jp-1.0.0.json
+@@ -1,14 +1,14 @@
+-{
+-  "_comment": "Xenoblade 2 JP base game 1.0.0 (0100F3400332C000), ExeFS of the base Program NCA. The installer checks the player's base file against these before it builds from the 3.0.0 update.",
+-  "title_id": "0100F3400332C000",
+-  "base_title_id": "0100F3400332C000",
+-  "version": 0,
+-  "display_version": "1.0.0",
+-  "exefs_sha256": {
+-    "main": "4b403b3009b6f049e0d69eced7b1d99c71e6a4e65292616cdc381ab1a70c028d",
+-    "main.npdm": "5f434e4da9ef9e87b06c3d1f18090c76fc522b38897df271f678f331522e9a6b",
+-    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
+-    "sdk": "bbe0ce6e6803d2793165733f1667ebc6eb204ca7d54adb2c8030e4542d22a52c",
+-    "subsdk0": "6d5a18e3bdd5a8e1fedd70b9213d3269425c3c8254055d423aecd98179107da4"
+-  }
++{
++  "_comment": "Xenoblade 2 JP base game 1.0.0 (0100F3400332C000), ExeFS of the base Program NCA. The installer checks the player's base file against these before it builds from the 3.0.0 update.",
++  "title_id": "0100F3400332C000",
++  "base_title_id": "0100F3400332C000",
++  "version": 0,
++  "display_version": "1.0.0",
++  "exefs_sha256": {
++    "main": "4b403b3009b6f049e0d69eced7b1d99c71e6a4e65292616cdc381ab1a70c028d",
++    "main.npdm": "5f434e4da9ef9e87b06c3d1f18090c76fc522b38897df271f678f331522e9a6b",
++    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
++    "sdk": "bbe0ce6e6803d2793165733f1667ebc6eb204ca7d54adb2c8030e4542d22a52c",
++    "subsdk0": "6d5a18e3bdd5a8e1fedd70b9213d3269425c3c8254055d423aecd98179107da4"
++  }
+ }
+\ No newline at end of file
+diff --git a/tools/data/expected-xc2-jp-3.0.0.json b/tools/data/expected-xc2-jp-3.0.0.json
+index 92f046c..1210085 100644
+--- a/tools/data/expected-xc2-jp-3.0.0.json
++++ b/tools/data/expected-xc2-jp-3.0.0.json
+@@ -1,19 +1,19 @@
+-{
+-  "_comment": "Xenoblade 2 JP 3.0.0 (base 0100F3400332C000 + update 0100F3400332C800 v983040), ExeFS taken from the update Program NCA. romfs is the BKTR merge of the base and update RomFS: the archive holds bf2.ard/bf2.arh plus stream/, the game's data lives inside bf2.ard. version is the installer's update name (installer/layout.py SUPPORTED); title_version the NSP's.",
+-  "title_id": "0100F3400332C800",
+-  "base_title_id": "0100F3400332C000",
+-  "version": "3.0.0",
+-  "display_version": "3.0.0",
+-  "exefs_sha256": {
+-    "main": "e91c0341ee8af52cc43f0123a08aa250549638473df20da6dac217276f63fd96",
+-    "main.npdm": "f2d09dddbda55f4d21d6fb08ce640cf53995d818b3f65019d2c250637cbf5ab8",
+-    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
+-    "sdk": "bbe0ce6e6803d2793165733f1667ebc6eb204ca7d54adb2c8030e4542d22a52c",
+-    "subsdk0": "6d5a18e3bdd5a8e1fedd70b9213d3269425c3c8254055d423aecd98179107da4"
+-  },
+-  "romfs": {
+-    "size": 14027333364,
+-    "sha256": "d4a66c8301bce786e01cd4f33ff170bc43de141ba62554d01acb71e8f5cba08e"
+-  },
+-  "title_version": 983040
++{
++  "_comment": "Xenoblade 2 JP 3.0.0 (base 0100F3400332C000 + update 0100F3400332C800 v983040), ExeFS taken from the update Program NCA. romfs is the BKTR merge of the base and update RomFS: the archive holds bf2.ard/bf2.arh plus stream/, the game's data lives inside bf2.ard. version is the installer's update name (installer/layout.py SUPPORTED); title_version the NSP's.",
++  "title_id": "0100F3400332C800",
++  "base_title_id": "0100F3400332C000",
++  "version": "3.0.0",
++  "display_version": "3.0.0",
++  "exefs_sha256": {
++    "main": "e91c0341ee8af52cc43f0123a08aa250549638473df20da6dac217276f63fd96",
++    "main.npdm": "f2d09dddbda55f4d21d6fb08ce640cf53995d818b3f65019d2c250637cbf5ab8",
++    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
++    "sdk": "bbe0ce6e6803d2793165733f1667ebc6eb204ca7d54adb2c8030e4542d22a52c",
++    "subsdk0": "6d5a18e3bdd5a8e1fedd70b9213d3269425c3c8254055d423aecd98179107da4"
++  },
++  "romfs": {
++    "size": 14027333364,
++    "sha256": "d4a66c8301bce786e01cd4f33ff170bc43de141ba62554d01acb71e8f5cba08e"
++  },
++  "title_version": 983040
+ }
+\ No newline at end of file

@@ -1,0 +1,1059 @@
+diff --git a/.github/workflows/python-tests.yml b/.github/workflows/python-tests.yml
+index 09bf939..ec1a774 100644
+--- a/.github/workflows/python-tests.yml
++++ b/.github/workflows/python-tests.yml
+@@ -51,7 +51,7 @@ jobs:
+       - name: Run the tests
+         run: |
+           failed=
+-          for t in build_game_metadata exefs_patches installer lift_cache mod_code package_build prompts_text regions selfupdate; do
++          for t in build_game_metadata exefs_patches installer lift_cache mod_code package_build prompts_text prompts_bank regions selfupdate; do
+             echo "== tests/${t}_test.py"
+             python "tests/${t}_test.py" || failed="$failed $t"
+           done
+@@ -68,7 +68,10 @@ jobs:
+         run: |
+           sudo apt-get update
+           sudo apt-get install -y clang
+-      - name: Check Controls key edits without game files
++      - name: Check input edits and remapped controller artwork without game files
+         env:
+           CC: clang
+-        run: python tests/input_key_move_test.py
++          XC2_TEST_REQUIRE_DEPS: "1"
++        run: |
++          python tests/input_key_move_test.py
++          python tests/prompts_pad_test.py
+diff --git a/docs/controls.md b/docs/controls.md
+index c05ecd5..8ac8975 100644
+--- a/docs/controls.md
++++ b/docs/controls.md
+@@ -1,6 +1,6 @@
+ # Controls
+ 
+-Input comes from the first SDL3 gamepad, the keyboard and the mouse, merged into one Switch controller (`runtime/input_win.c`). Buttons are ORed; each stick takes the source with the larger deflection. Keys and mouse buttons count only while the game window is in the foreground. `XC2_INPUT=none` disables both (automated runs). `XC2_*` settings can also be set in `xc2.ini` next to `xc2.exe` (`input = none`, `motion = 0`, `rumble = 0`); the environment overrides the file. `XC2_RUMBLE_STRENGTH` is the rumble strength in percent (0 to 300, default 130; 0 is the same as `rumble = 0`). `XC2_RUMBLE_CURVE` is the exponent applied to the amplitude before the strength (0.2 to 1.5, default 0.6; lower makes weak pulses stronger, 1 is linear). `XC2_RUMBLE_TRIGGERS=1` also drives the impulse triggers of an Xbox pad.
++Input comes from the first SDL3 gamepad, the keyboard and the mouse, merged into one Switch controller (`runtime/input.c`). Buttons are ORed; each stick takes the source with the larger deflection. Keys and mouse buttons count only while the game window is in the foreground. `XC2_INPUT=none` disables both (automated runs). `XC2_*` settings can also be set in `xc2.ini` next to `xc2.exe` (`input = none`, `motion = 0`, `rumble = 0`); the environment overrides the file. `XC2_RUMBLE_STRENGTH` is the rumble strength in percent (0 to 300, default 130; 0 is the same as `rumble = 0`). `XC2_RUMBLE_CURVE` is the exponent applied to the amplitude before the strength (0.2 to 1.5, default 0.6; lower makes weak pulses stronger, 1 is linear). `XC2_RUMBLE_TRIGGERS=1` also drives the impulse triggers of an Xbox pad.
+ 
+ `XC2_PAD_LAYOUT` (`pad_layout`, the *Button layout* row on the Controls tab, live) picks which face button is Switch A:
+ 
+@@ -10,8 +10,25 @@ Input comes from the first SDL3 gamepad, the keyboard and the mouse, merged into
+ 
+ The log names the layout in effect (`input: gamepad layout ...`); the menu shows it under *Automatic*.
+ 
++On a PlayStation controller, the Nintendo preset keeps the battle-arts diamond in the same physical positions as
++the controller: Triangle at the top, Circle on the right, Cross at the bottom and Square on the left. Choose
++*Nintendo (A right)* when that is the layout you want; the default Xbox preset maps by label as described above.
++Custom controller bindings override both presets until their defaults are restored.
++
+ `XC2_PROMPTS` (`prompts`, the *Button prompts* row) picks the icons the game's prompts draw: `xbox`, `playstation`, `keyboard` (the keys bound, see below), `switch` (the game's own) or `auto`. A redrawn set also moves the tutorial lines that mean a stick click to the game's click icon, so "press" the right stick shows C and not the mouse; `tools/xc2_prompts.py` writes both, and `switch` leaves the text as it is.
+ 
++Xbox and PlayStation prompt sets show the first physical controller button bound to each Switch action. The
++individual D-pad icons and their direction groups follow those bindings too. The analog-stick pictures stay as
++sticks; their click prompts follow the separate left/right stick-click bindings. If a changed binding has no icon
++in the installed set, such as a back paddle, its controller prompt is left blank and the log names it rather than
++showing an incorrect stock button. The Switch option keeps the game's own artwork.
++
++Bindings and the button layout take effect immediately, but the game loads its prompt artwork once. Restart after
++changing a binding, the button layout or the prompt set to update the displayed icons, including battle, combo and
++interaction prompts. Automatic chooses the controller connected at startup, or the keyboard when none is connected.
++Run setup again if an older installation lacks `prompts/pads/xbox.bin` or `prompts/pads/playstation.bin`;
++without the selected bank, the log explains the missing file and the static controller artwork stays in use.
++
+ The keyboard prompts follow the `bind_` lines (see Remapping) from the next start, as the game loads its prompt art once. A button shows its first key, or its first mouse button when it has no key (ZL shows Z, not the right mouse button); the movement prompt shows the four `LSTICK_` keys, the D-pad prompts the `UP DOWN LEFT RIGHT` keys, and the camera prompt stays the mouse. A button without a key keeps the game's own icon. A punctuation key shows the character the keyboard layout in use puts there, as the remapping rows name it, when there is an icon for it (`: ! ? * + < > ^ " _` and the US ones); otherwise its US character. Numpad digits show the plain digit, and right Shift and Ctrl the plain key. The setup draws the default keys (`prompts/keyboard/`); for other bindings `runtime/prompts_keys.c` draws the set again at start into `prompts/keyboard_bound/`, from the game's layouts and the key icons the setup keeps in `prompts/keys/`. A setup older than this has no `prompts/keys/`: run it again, or the prompts keep the default keys. The game takes these files through its add-on content; with none installed the port lists an empty pack of its own for this, which unlocks nothing and leaves saves as they are.
+ 
+ The table lists where each Switch button sits; what it does is the game's own (XC2's in-game prompts show it).
+@@ -34,7 +51,7 @@ The table lists where each Switch button sits; what it does is the game's own (X
+ | Plus | Start | Tab |
+ | Minus | Back | M |
+ 
+-Esc is unbound in the game; it opens the settings menu and releases the mouse cursor (see Mouse camera). Z and X duplicate ZL and ZR so menu pages turn with two neighbouring keys; the menu tabs (L, R) are Q and R. The mouse wheel is unbound. The bindings are the tables of `input_map` in `runtime/input_map.c`: the keys (platform-neutral key ids) and one gamepad table per layout (gamepad inputs by position); `runtime/input_win.c` translates Win32 virtual keys and SDL buttons.
++Esc is unbound in the game; it opens the settings menu and releases the mouse cursor (see Mouse camera). Z and X duplicate ZL and ZR so menu pages turn with two neighbouring keys; the menu tabs (L, R) are Q and R. The mouse wheel is unbound. The bindings are the tables of `input_map` in `runtime/input_map.c`: the keys (platform-neutral key ids) and one gamepad table per layout (gamepad inputs by position); `runtime/input.c` translates Win32 virtual keys and SDL buttons.
+ 
+ ## Window keys
+ 
+@@ -60,7 +77,7 @@ The tab writes `xc2.ini` lines, one per Switch button or stick direction: `bind_
+ - `key:default` and `pad:default` keep that part's defaults (`pad:default` is each layout's own button).
+ - `none` leaves the button unbound.
+ 
+-A line replaces every default of that button, pad and keyboard, so list the keys you still want or use `key:default`. Pad names are physical positions, so a line means the same in both layouts and replaces the layout's own button for that Switch button. Stick directions take keys only: the controller's sticks and the mouse camera always work. Buttons without a line keep the table above. Names are case-insensitive. An invalid entry logs one `input: bind ...` line and is skipped; a line without a valid entry changes nothing. The `XC2_BIND_<button>` environment variables work like any other setting. A changed line applies at once (`runtime/input_win.c` builds the tables again at its next poll).
++A line replaces every default of that button, pad and keyboard, so list the keys you still want or use `key:default`. Pad names are physical positions, so a line means the same in both layouts and replaces the layout's own button for that Switch button. Stick directions take keys only: the controller's sticks and the mouse camera always work. Buttons without a line keep the table above. Names are case-insensitive. An invalid entry logs one `input: bind ...` line and is skipped; a line without a valid entry changes nothing. The `XC2_BIND_<button>` environment variables work like any other setting. A changed line applies at once (`runtime/input.c` builds the tables again at its next poll).
+ 
+ A pad that reports its face buttons swapped (A/B and X/Y, as some GuliKit models do) is fixed with:
+ 
+diff --git a/installer/steps.py b/installer/steps.py
+index 3ed9ca3..f1d0824 100644
+--- a/installer/steps.py
++++ b/installer/steps.py
+@@ -1085,7 +1085,9 @@ class Prepare(Step):
+     def current(self, ctx, record):
+         xlate = ctx.dest / XLATE
+         return (xlate.is_file() and file_sha256(xlate) == record.get('xlate_sha256') and
+-                (ctx.dest / 'prompts' / 'manifest.tsv').is_file())
++                (ctx.dest / 'prompts' / 'manifest.tsv').is_file() and
++                all((ctx.dest / 'prompts' / 'pads' / f'{kit}.bin').is_file()
++                    for kit in ('xbox', 'playstation')))
+ 
+     def run(self, ctx):
+         layout, dest = ctx.layout, ctx.dest
+diff --git a/runtime/prompts.c b/runtime/prompts.c
+index 70773c4..5c3f1c8 100644
+--- a/runtime/prompts.c
++++ b/runtime/prompts.c
+@@ -85,6 +85,14 @@ static void init(void *arg) {
+             snprintf(dir, sizeof dir, "%s", bound);
+             rt_log("prompts: keyboard drawn for the keys bound");
+         }
++    } else {
++        char prompts_dir[1200], bound[1200];
++        snprintf(prompts_dir, sizeof prompts_dir, "%sprompts", base);
++        snprintf(bound, sizeof bound, "%sprompts/%s_bound", base, set);
++        if (prompts_pad_draw(prompts_dir, bound, set)) {
++            snprintf(dir, sizeof dir, "%s", bound);
++            rt_log("prompts: %s drawn for the controller buttons bound", set);
++        }
+     }
+     for (char *line = text, *next; *line && nfiles < MAX_FILES; line = next) {
+         next = line + strcspn(line, "\r\n");
+diff --git a/runtime/prompts.h b/runtime/prompts.h
+index bb9ef42..df02cea 100644
+--- a/runtime/prompts.h
++++ b/runtime/prompts.h
+@@ -6,6 +6,7 @@
+ // to give the game a mount to ask (fs_host.c AOC_PORT_PACK). Every redrawn set also gets prompts/text/: the message
+ // tables whose stick clicks use the click's icon. The keyboard set shows the default keys; when the bind_ lines show
+ // others, prompts_keys.c draws it again at the first call into prompts/keyboard_bound/, which then takes its place.
++// Xbox/PlayStation sets similarly redraw changed controller bindings into prompts/<set>_bound/ from raw icon banks.
+ #pragma once
+ #include <stddef.h>
+ 
+@@ -17,5 +18,6 @@ int prompts_possible(void);
+ // the set has no such file or no set is chosen. The set is picked at the first call (the game loads its layouts at
+ // start, so a change of XC2_PROMPTS or of the gamepad takes a restart): XC2_PROMPTS=auto takes the open gamepad's
+ // labels (PlayStation, Xbox, the game's own for Nintendo's) or the keyboard without one; the Xbox and PlayStation sets
+-// follow XC2_PAD_LAYOUT, the keyboard set the keys bound then (a remapping takes a restart too). Any thread.
++// follow XC2_PAD_LAYOUT and the controller bindings, the keyboard set the keys bound then. A remapping takes a
++// restart to update prompt artwork even though input changes apply live. Any thread.
+ int prompts_file(const char *rel, char *out, size_t cap);
+diff --git a/runtime/prompts_keys.c b/runtime/prompts_keys.c
+index 6e2f0b2..909a362 100644
+--- a/runtime/prompts_keys.c
++++ b/runtime/prompts_keys.c
+@@ -1,5 +1,5 @@
+-// The keyboard button prompts drawn for the keys bound (prompts_keys.h). Every function mirrors the one of the same
+-// name in tools/xc2_prompts.py, arithmetic included (doubles where Python has floats, nearbyint for its round, which
++// Button prompts drawn for keyboard and controller bindings (prompts_keys.h). Raster and codec functions mirror
++// tools/xc2_prompts.py, arithmetic included (doubles where Python has floats, nearbyint for its round, which
+ // rounds half to even as nearbyint does in the default rounding mode), so a key draws the same pixels and blocks here
+ // as there.
+ #include "prompts_keys.h"
+@@ -25,6 +25,7 @@ static const Rgba FILL = {247, 251, 255, 255};   // the atlas's button faces
+ static const Rgba INK = {49, 138, 189, 255};     // its letters, rims and glow
+ static const Rgba WHITE = {255, 255, 255, 255};
+ static const Rgba TEAL = {34, 168, 190, 255};    // the battle palette's buttons
++static int pad_mode, pad_playstation;
+ 
+ static int rnd(double v) { return (int)nearbyint(v); }
+ 
+@@ -163,7 +164,7 @@ static Pix styled(const Pix *src, Rgba face, Rgba letters, Rgba rim, double scal
+     return out;
+ }
+ 
+-// ---- the icon bank (xc2_prompts.py key_bank)
++// ---- the raw icon bank (xc2_prompts.py icon_bank)
+ 
+ static struct { int nicons, nkeys; Pix *icons; char (*names)[32]; int *index; } bank;
+ 
+@@ -227,6 +228,7 @@ static const Pix *bank_find(const char *name) {
+ // A punctuation key shows the character the keyboard layout in use puts on it, as the Controls tab labels it (bank
+ // names "char:<c>"); a character without an icon falls back to the key's US one.
+ static const Pix *bank_icon(int key) {
++    if (pad_mode) return bank_find(input_pad_name(key));
+     uint32_t c = key >= KEY_MINUS && key <= KEY_GRAVE ? input_key_char(key) : 0;
+     if (c > ' ' && c < 0x7f) {
+         char name[8];
+@@ -285,6 +287,32 @@ static void shown_all(const InputMap *m, Shown out[BT_COUNT]) {
+ }
+ 
+ static Shown shown[BT_COUNT];
++static uint8_t pad_changed[BT_COUNT];
++
++// Controller bindings are physical. A custom A/B swap must change the shared atlas and the battle/QTE layouts
++// together, regardless of whether the selected static set uses Xbox labels or Nintendo positions.
++static void pad_shown_all(const InputMap *m, int layout, Shown out[BT_COUNT]) {
++    memset(out, 0, sizeof(Shown) * BT_COUNT);
++    for (int b = 0; b <= BT_RIGHT; b++) {
++        uint8_t buttons[INPUT_PAD_BINDING_MAX];
++        out[b].n = 1;
++        if (input_map_pads_of(m, single_actions[b], layout, buttons, INPUT_PAD_BINDING_MAX))
++            out[b].key[0] = buttons[0];
++    }
++    // Analog stick directions are not remappable controller buttons. Their silhouettes stay in the base art.
++    for (size_t g = 1; g < sizeof groups / sizeof groups[0]; g++) {
++        Shown *s = &out[groups[g].button];
++        s->group = 1;
++        s->n = groups[g].n;
++        for (int i = 0; i < s->n; i++) {
++            uint8_t buttons[INPUT_PAD_BINDING_MAX];
++            if (input_map_pads_of(m, groups[g].action[i], layout, buttons, INPUT_PAD_BINDING_MAX))
++                s->key[i] = buttons[0];
++            s->x[i] = groups[g].x[i];
++            s->y[i] = groups[g].y[i];
++        }
++    }
++}
+ 
+ static int button_id(const char *name) {
+     for (int b = 0; b < BT_COUNT; b++)
+@@ -295,12 +323,28 @@ static int button_id(const char *name) {
+ // Whether the prompt draws: a key it shows has an icon (xc2_prompts.py Painter.has).
+ static int has(int b) {
+     if (b < 0) return 0;
++    // Clear a changed unbound or unsupported button instead of leaving a misleading stock glyph.
++    if (pad_mode) return pad_changed[b];
+     for (int i = 0; i < shown[b].n; i++)
+         if (shown[b].key[i] != KEY_NONE && bank_icon(shown[b].key[i])) return 1;
+     return 0;
+ }
+ 
+-static Pix icon(int key, int size) { return resample(bank_icon(key), size, size); }
++static Pix icon(int key, int size) {
++    const Pix *p = bank_icon(key);
++    return p ? resample(p, size, size) : blank(size, size);
++}
++
++static Rgba button_color(int b, Rgba fallback) {
++    if (!pad_mode || shown[b].group || shown[b].n != 1) return fallback;
++    switch (shown[b].key[0]) {
++    case PAD_SOUTH: return pad_playstation ? (Rgba){72, 120, 222, 255} : (Rgba){76, 160, 36, 255};
++    case PAD_EAST: return pad_playstation ? (Rgba){222, 60, 72, 255} : (Rgba){214, 52, 52, 255};
++    case PAD_WEST: return pad_playstation ? (Rgba){206, 96, 176, 255} : (Rgba){34, 112, 222, 255};
++    case PAD_NORTH: return pad_playstation ? (Rgba){36, 168, 140, 255} : (Rgba){214, 160, 0, 255};
++    default: return fallback;
++    }
++}
+ 
+ // The icon (or group of keys) of button b at size x size (xc2_prompts.py source).
+ static Pix source(int b, int size) {
+@@ -318,7 +362,7 @@ static Pix source(int b, int size) {
+ }
+ 
+ static Pix atlas_cell(int b, int size) {
+-    Pix src = source(b, size), out = styled(&src, FILL, INK, INK, size / 64.0, 1);
++    Pix src = source(b, size), out = styled(&src, FILL, button_color(b, INK), INK, size / 64.0, 1);
+     pix_free(&src);
+     return out;
+ }
+@@ -331,7 +375,8 @@ static Pix palette_icon(int b, int size, int w, int h) {
+         pix_free(&src);
+         src = r;
+     }
+-    Pix out = styled(&src, TEAL, WHITE, darker(TEAL, 0.45), size / 64.0, 0);
++    Rgba color = button_color(b, TEAL);
++    Pix out = styled(&src, color, WHITE, darker(color, 0.45), size / 64.0, 0);
+     pix_free(&src);
+     return out;
+ }
+@@ -726,6 +771,7 @@ static uint8_t *redraw_file(const char *path, int (*redraw)(Tex *, int), uint64_
+ }
+ 
+ int prompts_keys_draw(const char *prompts_dir, const char *out_dir) {
++    pad_mode = 0;
+     InputMap *m = malloc(sizeof *m);
+     if (!m) rt_fatal("prompts_keys: out of memory");
+     input_map_load(m);
+@@ -772,3 +818,64 @@ int prompts_keys_draw(const char *prompts_dir, const char *out_dir) {
+     bank_free();
+     return ok;
+ }
++
++int prompts_pad_draw(const char *prompts_dir, const char *out_dir, const char *set) {
++    int layout, ps;
++    if (!strcmp(set, "playstation") || !strcmp(set, "playstation_nintendo")) ps = 1;
++    else if (!strcmp(set, "xbox") || !strcmp(set, "xbox_nintendo")) ps = 0;
++    else return 0;
++    layout = strstr(set, "_nintendo") ? PAD_LAYOUT_NINTENDO : PAD_LAYOUT_XBOX;
++    InputMap *m = malloc(sizeof *m);
++    if (!m) rt_fatal("prompts_pad: out of memory");
++    input_map_load(m);
++    Shown defaults[BT_COUNT];
++    pad_shown_all(input_map_defaults(), layout, defaults);
++    pad_shown_all(m, layout, shown);
++    free(m);
++    int changed = 0;
++    for (int b = 0; b < BT_COUNT; b++) {
++        pad_changed[b] = memcmp(&defaults[b], &shown[b], sizeof shown[b]) != 0;
++        changed |= pad_changed[b];
++    }
++    if (!changed) return 0;
++    char path[1400];
++    snprintf(path, sizeof path, "%s/pads/%s.bin", prompts_dir, ps ? "playstation" : "xbox");
++    uint64_t size = 0;
++    uint8_t *d = plat_file_read(path, &size);
++    if (!d) {
++        rt_log("prompts: no %s; run setup again for remapped controller prompts; keeping the static set", path);
++        return 0;
++    }
++    int ok = bank_load(d, size);
++    free(d);
++    pad_mode = 1;
++    pad_playstation = ps;
++    if (!ok) rt_log("prompts: %s is not an icon bank; keeping the static set", path);
++    for (int b = 0; ok && b < BT_COUNT; b++)
++        for (int i = 0; pad_changed[b] && i < shown[b].n; i++)
++            if (shown[b].key[i] != PAD_NONE && !bank_icon(shown[b].key[i]))
++                rt_log("prompts: no icon for controller button %s; the %s prompt is drawn without it",
++                       input_pad_name(shown[b].key[i]), button_names[b]);
++    for (size_t l = 0; ok && l < sizeof layouts / sizeof layouts[0]; l++) {
++        // Start with the selected controller artwork, retaining Home/Capture and every unchanged cell.
++        snprintf(path, sizeof path, "%s/%s/%s", prompts_dir, set, layouts[l].path);
++        uint8_t *blob = redraw_file(path, layouts[l].redraw, &size);
++        if (!blob) {
++            rt_log("prompts: %s missing or not the expected layout; keeping the static set", path);
++            ok = 0;
++            break;
++        }
++        snprintf(path, sizeof path, "%s/%s", out_dir, layouts[l].path);
++        char dir[1400];
++        snprintf(dir, sizeof dir, "%s", path);
++        char *sep = plat_last_sep(dir);
++        if (sep) *sep = 0;
++        plat_file_mkdir_p(dir);
++        ok = plat_file_write(path, blob, (size_t)size);
++        free(blob);
++        if (!ok) rt_log("prompts: cannot write %s; keeping the static set", path);
++    }
++    bank_free();
++    pad_mode = 0;
++    return ok;
++}
+diff --git a/runtime/prompts_keys.h b/runtime/prompts_keys.h
+index cbca271..ddd9cc0 100644
+--- a/runtime/prompts_keys.h
++++ b/runtime/prompts_keys.h
+@@ -1,4 +1,4 @@
+-// The keyboard button prompts drawn for the keys bound (XC2_BIND_*). tools/xc2_prompts.py draws the keyboard set for
++// Button prompts drawn for the bindings (XC2_BIND_*). tools/xc2_prompts.py draws the keyboard set for
+ // the default keys at setup; when the bind_ lines change what a prompt shows, prompts.c asks this file to draw the set
+ // again at the game's start from prompts/keys/ (xc2_prompts.py key_bank: the game's own layouts and the icon of every
+ // key). The drawing is xc2_prompts.py's, ported: the same icons, styles and cells, so the defaults draw the same bytes.
+@@ -11,3 +11,9 @@
+ // all but the first are logged. Any thread, one call at a time: the icon bank and the keys shown are this file's own
+ // (prompts.c init calls it once, under plat_once).
+ int prompts_keys_draw(const char *prompts_dir, const char *out_dir);
++
++// Redraw changed controller prompts from the selected static set (xbox/playstation, optionally _nintendo), using
++// physical button bindings and prompts_dir/pads/<brand>.bin. Unchanged cells keep their existing art. Like keyboard
++// prompts, the game loads these layouts at startup; changing bindings requires a restart to update the artwork.
++// Returns 0 when no displayed binding changed, the bank/layouts are missing, or writing fails; 1 on complete output.
++int prompts_pad_draw(const char *prompts_dir, const char *out_dir, const char *set);
+diff --git a/runtime/ui_text.c b/runtime/ui_text.c
+index f45d704..ce43d53 100644
+--- a/runtime/ui_text.c
++++ b/runtime/ui_text.c
+@@ -149,15 +149,17 @@ static const char *const text_en[UI_TEXT_COUNT] = {
+     [UI_MENU_RUMBLE_TRIGGERS] = "Trigger vibration (Xbox)",
+     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "Vibrates the triggers of an Xbox controller too.",
+     [UI_MENU_PAD_LAYOUT] = "Button layout",
+-    [UI_MENU_PAD_LAYOUT_DESC] = "Which button is A. Nintendo: the right one, as on a Switch. Xbox: the bottom one, as "
+-                                "labelled on an Xbox controller (cross on a PlayStation controller). Automatic picks "
+-                                "Nintendo for controllers with Nintendo labels and Xbox for the others.",
++    [UI_MENU_PAD_LAYOUT_DESC] = "How the default face buttons map to Switch buttons. Nintendo uses their positions "
++                                "(A right); Xbox uses Xbox labels (A bottom, cross on PlayStation). Automatic picks "
++                                "Nintendo for Nintendo-labelled controllers and Xbox for the others. Custom "
++                                "controller bindings override these layouts until their defaults are restored.",
+     [UI_MENU_PAD_LAYOUT_AUTO] = "Automatic", [UI_MENU_PAD_LAYOUT_NINTENDO] = "Nintendo (A right)",
+     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox (A bottom)", [UI_MENU_PAD_LAYOUT_IN_USE] = "in use: %s",
+     [UI_MENU_PROMPTS] = "Button prompts",
+-    [UI_MENU_PROMPTS_DESC] = "Which buttons the game shows in its text and menus. Automatic follows the connected "
+-                             "controller (the keyboard without one). Xbox and PlayStation follow the button layout; "
+-                             "Keyboard shows the keys you bound. Applies at the next start, a remapped key too.",
++    [UI_MENU_PROMPTS_DESC] = "Which button icons the game shows. Automatic follows the controller connected at "
++                             "startup (the keyboard without one). Xbox and PlayStation show your controller bindings; "
++                             "Keyboard shows your keys. Restart to update the icons after changing this setting, "
++                             "the button layout or any binding.",
+     [UI_MENU_PROMPTS_AUTO] = "Automatic", [UI_MENU_PROMPTS_SWITCH] = "Switch (the game's own)",
+     [UI_MENU_PROMPTS_XBOX] = "Xbox", [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation", [UI_MENU_PROMPTS_KEYBOARD] = "Keyboard",
+     [UI_MENU_LSTICK_DEADZONE] = "Left stick dead zone", [UI_MENU_RSTICK_DEADZONE] = "Right stick dead zone",
+@@ -174,7 +176,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
+                                 "full tilt a run.",
+ 
+     [UI_BINDS_HELP] = "Select a cell and press A or Enter, then the key, mouse button or controller button. Delete or "
+-                      "X clears a cell. A key in use moves here; a controller button swaps with the one it replaces.",
++                      "X clears a cell. A key in use moves here; a controller button swaps with the one it replaces. "
++                      "Bindings apply immediately; restart to update the game's keyboard or controller icons.",
+     [UI_BINDS_COL_KEY1] = "Key 1", [UI_BINDS_COL_KEY2] = "Key 2", [UI_BINDS_COL_PAD] = "Controller",
+     [UI_BINDS_GROUP_BUTTONS] = "Buttons", [UI_BINDS_GROUP_MOVE] = "Movement", [UI_BINDS_GROUP_CAMERA] = "Camera",
+     [UI_BINDS_PRESS_KEY] = "Press a key or mouse button for %s",
+@@ -473,11 +476,11 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
+     [UI_MENU_RUMBLE_TRIGGERS] = "扳机震动 (Xbox)",
+     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "同时启用 Xbox 手柄扳机键的脉冲震动。",
+     [UI_MENU_PAD_LAYOUT] = "按键布局",
+-    [UI_MENU_PAD_LAYOUT_DESC] = "决定哪个键位对应 Switch 的 A 键。任天堂布局：右侧按键（与 Switch 一致）。Xbox 布局：下方按键（与 Xbox 手柄丝印或 PlayStation 的 × 键一致）。“自动”会根据手柄标签自动识别。",
++    [UI_MENU_PAD_LAYOUT_DESC] = "决定默认面键如何对应 Switch 按键。任天堂布局按位置映射（A 在右侧）；Xbox 布局按 Xbox 标签映射（A 在下方，对应 PlayStation 的 ×）。“自动”为任天堂标签的手柄选择任天堂布局，其余选择 Xbox。自定义手柄绑定会覆盖这两种布局，直到重置绑定。",
+     [UI_MENU_PAD_LAYOUT_AUTO] = "自动", [UI_MENU_PAD_LAYOUT_NINTENDO] = "任天堂（右侧为 A）",
+     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox（下方为 A）", [UI_MENU_PAD_LAYOUT_IN_USE] = "当前使用：%s",
+     [UI_MENU_PROMPTS] = "按键图标提示",
+-    [UI_MENU_PROMPTS_DESC] = "游戏内界面与教程显示的按键图标样式。“自动”会跟随已连接的手柄（未连接时显示键盘图标）。Xbox 与 PlayStation 样式会遵循上方按键布局。“键盘”显示您绑定的按键。下次启动时生效，重新绑定的按键也是如此。",
++    [UI_MENU_PROMPTS_DESC] = "游戏内显示的按键图标。“自动”会跟随启动时连接的手柄（未连接时使用键盘图标）。Xbox 与 PlayStation 显示您绑定的手柄按键；“键盘”显示您绑定的键。更改图标样式、按键布局或绑定后，需要重新启动才能更新图标。",
+     [UI_MENU_PROMPTS_AUTO] = "自动", [UI_MENU_PROMPTS_SWITCH] = "Switch（游戏原版）",
+     [UI_MENU_PROMPTS_XBOX] = "Xbox", [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation", [UI_MENU_PROMPTS_KEYBOARD] = "键盘",
+     [UI_MENU_LSTICK_DEADZONE] = "左摇杆死区", [UI_MENU_RSTICK_DEADZONE] = "右摇杆死区",
+@@ -491,7 +494,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
+     [UI_MENU_WALK_SCALE] = "步行摇杆比例",
+     [UI_MENU_WALK_SCALE_DESC] = "按住步行键时键盘方向输入的摇杆推力比例。一半左右为步行，推满为奔跑。",
+ 
+-    [UI_BINDS_HELP] = "选中单元格并按 A 或 Enter，再按下目标键盘键、鼠标键或手柄键。按 Delete 或 X 可清空。已使用的键盘键会移至此处；手柄按键则会与原功能对调。",
++    [UI_BINDS_HELP] = "选中单元格并按 A 或 Enter，再按下目标键盘键、鼠标键或手柄键。按 Delete 或 X 可清空。已使用的键盘键会移至此处；手柄按键则会与原功能对调。绑定会立即生效；游戏内的键盘和手柄图标需重新启动后才会更新。",
+     [UI_BINDS_COL_KEY1] = "按键 1", [UI_BINDS_COL_KEY2] = "按键 2", [UI_BINDS_COL_PAD] = "手柄",
+     [UI_BINDS_GROUP_BUTTONS] = "功能按键", [UI_BINDS_GROUP_MOVE] = "移动（左摇杆）", [UI_BINDS_GROUP_CAMERA] = "视角（右摇杆）",
+     [UI_BINDS_PRESS_KEY] = "请为「%s」按下键盘或鼠标按键",
+@@ -776,11 +779,11 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
+     [UI_MENU_RUMBLE_TRIGGERS] = "扳機震動 (Xbox)",
+     [UI_MENU_RUMBLE_TRIGGERS_DESC] = "同時啟用 Xbox 手把扳機的脈衝震動。",
+     [UI_MENU_PAD_LAYOUT] = "按鍵配置",
+-    [UI_MENU_PAD_LAYOUT_DESC] = "決定哪顆按鈕對應 Switch 的 A 鍵。任天堂配置：右側按鍵（與 Switch 相同）。Xbox 配置：下方按鍵（與 Xbox 手把標示或 PlayStation 的 × 鍵一致）。「自動」會依手把標籤自動選擇。",
++    [UI_MENU_PAD_LAYOUT_DESC] = "決定預設面鍵如何對應 Switch 按鍵。任天堂配置依位置映射（A 在右側）；Xbox 配置依 Xbox 標籤映射（A 在下方，對應 PlayStation 的 ×）。「自動」為任天堂標籤的手把選擇任天堂配置，其餘選擇 Xbox。自訂手把綁定會覆蓋這兩種配置，直到重設綁定。",
+     [UI_MENU_PAD_LAYOUT_AUTO] = "自動", [UI_MENU_PAD_LAYOUT_NINTENDO] = "任天堂（右側為 A）",
+     [UI_MENU_PAD_LAYOUT_XBOX] = "Xbox（下方為 A）", [UI_MENU_PAD_LAYOUT_IN_USE] = "目前使用：%s",
+     [UI_MENU_PROMPTS] = "按鍵圖示提示",
+-    [UI_MENU_PROMPTS_DESC] = "遊戲在文字與介面中顯示的按鍵圖示樣式。「自動」會跟隨已連接的手把（無手把時顯示鍵盤）。Xbox 與 PlayStation 會遵循上方按鍵配置。「鍵盤」顯示您綁定的按鍵。下次啟動時生效，重新綁定的按鍵也是如此。",
++    [UI_MENU_PROMPTS_DESC] = "遊戲內顯示的按鍵圖示。「自動」會跟隨啟動時連接的手把（無手把時使用鍵盤圖示）。Xbox 與 PlayStation 顯示您綁定的手把按鍵；「鍵盤」顯示您綁定的鍵。變更圖示樣式、按鍵配置或綁定後，需要重新啟動才能更新圖示。",
+     [UI_MENU_PROMPTS_AUTO] = "自動", [UI_MENU_PROMPTS_SWITCH] = "Switch（遊戲原版）",
+     [UI_MENU_PROMPTS_XBOX] = "Xbox", [UI_MENU_PROMPTS_PLAYSTATION] = "PlayStation", [UI_MENU_PROMPTS_KEYBOARD] = "鍵盤",
+     [UI_MENU_LSTICK_DEADZONE] = "左類比搖桿死區", [UI_MENU_RSTICK_DEADZONE] = "右類比搖桿死區",
+@@ -794,7 +797,7 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
+     [UI_MENU_WALK_SCALE] = "步行搖桿比例",
+     [UI_MENU_WALK_SCALE_DESC] = "按住步行鍵時鍵盤輸入的搖桿推幅比例。約一半為步行，推滿為奔跑。",
+ 
+-    [UI_BINDS_HELP] = "選擇儲存格後按 A 或 Enter，再按下要綁定的鍵盤按鍵、滑鼠按鍵或手把按鍵。按 Delete 或 X 清除。已使用的鍵盤按鍵會移至這裡；手把按鍵則會與原本的功能互換。",
++    [UI_BINDS_HELP] = "選擇儲存格後按 A 或 Enter，再按下要綁定的鍵盤按鍵、滑鼠按鍵或手把按鍵。按 Delete 或 X 清除。已使用的鍵盤按鍵會移至這裡；手把按鍵則會與原本的功能互換。綁定會立即生效；遊戲內的鍵盤與手把圖示需重新啟動後才會更新。",
+     [UI_BINDS_COL_KEY1] = "按鍵 1", [UI_BINDS_COL_KEY2] = "按鍵 2", [UI_BINDS_COL_PAD] = "手把",
+     [UI_BINDS_GROUP_BUTTONS] = "按鍵", [UI_BINDS_GROUP_MOVE] = "移動（左搖桿）", [UI_BINDS_GROUP_CAMERA] = "視角（右搖桿）",
+     [UI_BINDS_PRESS_KEY] = "請為「%s」按下鍵盤或滑鼠按鍵",
+diff --git a/tests/installer_test.py b/tests/installer_test.py
+index 5b9edc9..ddfcd1b 100644
+--- a/tests/installer_test.py
++++ b/tests/installer_test.py
+@@ -727,5 +727,27 @@ class HostVerdictTest(unittest.TestCase):
+         self.assertEqual(self.refused(dict(old, x86_64_v3=False))[0], 'check.cpu_too_old')
+ 
+ 
++class PreparePromptBankTest(unittest.TestCase):
++    def test_missing_controller_bank_invalidates_prepared_install(self):
++        with tempfile.TemporaryDirectory() as directory:
++            dest = Path(directory)
++            translator = dest / steps.XLATE
++            translator.write_bytes(b'translator fixture')
++            ctx = SimpleNamespace(dest=dest)
++            record = {'xlate_sha256': steps.file_sha256(translator)}
++            prompts = dest / 'prompts'
++            pads = prompts / 'pads'
++            pads.mkdir(parents=True)
++            (prompts / 'manifest.tsv').write_text('fixture manifest', encoding='utf-8')
++            prepare = steps.Prepare()
++            self.assertFalse(prepare.current(ctx, record))
++            (pads / 'xbox.bin').write_bytes(b'fixture bank')
++            self.assertFalse(prepare.current(ctx, record))
++            (pads / 'playstation.bin').write_bytes(b'fixture bank')
++            self.assertTrue(prepare.current(ctx, record))
++            (pads / 'xbox.bin').unlink()
++            self.assertFalse(prepare.current(ctx, record))
++
++
+ if __name__ == '__main__':
+     unittest.main()
+diff --git a/tools/xc2_prompts.py b/tools/xc2_prompts.py
+index b53c835..202fed8 100644
+--- a/tools/xc2_prompts.py
++++ b/tools/xc2_prompts.py
+@@ -24,7 +24,7 @@ tool's L3 and R3), but the game's text only uses the plain ones. On a Switch the
+ W A S D or the mouse and the click is Ctrl or C, so the lines that mean a click move to the click's tag (press_text).
+ 
+ Input: build/extracted/<version>/romfs (romfs.bin and index.json, tools/extract.py). Output: <out>/<set>/menu/image/
+-<file>.wilay, <out>/text/bdat/<language>/<file>.bdat, <out>/keys/ and <out>/manifest.tsv (set, path, size,
++<file>.wilay, <out>/text/bdat/<language>/<file>.bdat, <out>/keys/, <out>/pads/ and <out>/manifest.tsv (set, path, size,
+ SHA-256), by default build/<version>/prompts, which
+ tools/build_game.py copies next to xc2.exe. Nothing it writes may be committed. --png <dir> also writes every texture
+ before and after as PNG; --survey <dir> writes the textures of the image layouts whose names match --match as PNG, to
+@@ -540,6 +540,18 @@ PAD = {
+ FACE = {'xbox': ('xbox_button_a', 'xbox_button_b', 'xbox_button_x', 'xbox_button_y'),
+         'playstation': ('playstation_button_cross', 'playstation_button_circle', 'playstation_button_square',
+                         'playstation_button_triangle')}
++# Bank names are physical inputs (runtime/input_map.c pad_names), independent of
++# the selected Xbox/Nintendo action layout. No source glyph represents a paddle:
++# omit those inputs rather than suggesting a different physical button.
++PAD_BANK_ICONS = {
++    kit: dict(zip(('south', 'east', 'west', 'north'), FACE[kit]), **{
++        name: PAD[kit][button] for name, button in (
++            ('lstick', 'L3'), ('rstick', 'R3'), ('l', 'L'), ('r', 'R'),
++            ('start', 'plus'), ('back', 'minus'), ('dpad_left', 'left'),
++            ('dpad_up', 'up'), ('dpad_right', 'right'), ('dpad_down', 'down'),
++            ('zl', 'ZL'), ('zr', 'ZR'))})
++    for kit in PAD
++}
+ # The icon of every key a bind_ line can name (runtime/input_map.c key_names), and mouse_move for the right stick that
+ # the mouse drives. Kenney has no numpad digits nor right-hand Shift and Ctrl: those show the plain key.
+ KEY_ICONS = {
+@@ -839,6 +851,7 @@ def main():
+         lines.append(f'{TEXT_SET}\t{path.lstrip("/")}\t{len(new)}\t{hashlib.sha256(new).hexdigest()}')
+         print(f'{path}: click prompts')
+     lines += key_bank(arc, out)
++    lines += controller_banks(out)
+     (out / 'manifest.tsv').write_text('\n'.join(lines) + '\n')
+ 
+ 
+@@ -846,31 +859,53 @@ KEY_SET, BANK_SET, BANK_FILE = 'keyboard', 'keys', 'keys.bin'
+ BANK_MAGIC = b'XC2KEYS1'
+ 
+ 
++def icon_bank(kit, names):
++    """Raw RGBA icon bank shared by keyboard and controller redraws, keyed by input name."""
++    icons, index, keys = [], {}, bytearray()
++    for name, kenney in names.items():
++        encoded = name.encode('utf-8')
++        if not 0 < len(encoded) < 32:
++            raise ValueError(f'icon bank name does not fit the runtime: {name!r}')
++        if kenney not in index:
++            index[kenney] = len(icons)
++            icons.append(read_png(ICONS / kit / f'{kenney}.png'))
++        keys += bytes((len(encoded),)) + encoded + struct.pack('<H', index[kenney])
++    bank = bytearray(BANK_MAGIC + struct.pack('<II', len(icons), len(names)))
++    for px in icons:
++        bank += struct.pack('<HH', len(px[0]), len(px)) + bytes(c for row in px for p in row for c in p)
++    return bytes(bank + keys)
++
++
++def controller_banks(out):
++    """Raw physical-button glyphs for runtime remapping; no game archive is needed."""
++    lines = []
++    for kit, names in PAD_BANK_ICONS.items():
++        data = icon_bank(kit, names)
++        rel = f'{kit}.bin'
++        dst = out / 'pads' / rel
++        dst.parent.mkdir(parents=True, exist_ok=True)
++        dst.write_bytes(data)
++        lines.append(f'pads\t{rel}\t{len(data)}\t{hashlib.sha256(data).hexdigest()}')
++        print(f'pads/{rel}: {len(names)} physical button icons (paddle glyphs unavailable)')
++    return lines
++
++
+ def key_bank(arc, out):
+     """What runtime/prompts_keys.c needs to draw the keyboard set for other keys: the game's own LAYOUTS, the base it
+     draws on, and keys.bin, every icon of KEY_ICONS at its own size. keys.bin: BANK_MAGIC, u32 icon count, u32 key
+     count, each icon as u16 width, u16 height and its RGBA rows, then each key as u8 name length, the name and the u16
+     index of its icon. Both go in the set "keys", which the game is never served. Returns their manifest lines."""
+-    files, icons, index = [], [], {}
++    files = []
+     for path in LAYOUTS:
+         files.append((path.lstrip('/'), arc.read(path)))
+-    keys = bytearray()
+-    for name, kenney in KEY_ICONS.items():
+-        if kenney not in index:
+-            index[kenney] = len(icons)
+-            icons.append(read_png(ICONS / KEY_SET / f'{kenney}.png'))
+-        keys += bytes((len(name),)) + name.encode() + struct.pack('<H', index[kenney])
+-    bank = bytearray(BANK_MAGIC + struct.pack('<II', len(icons), len(KEY_ICONS)))
+-    for px in icons:
+-        bank += struct.pack('<HH', len(px[0]), len(px)) + bytes(c for row in px for p in row for c in p)
+-    files.append((BANK_FILE, bytes(bank + keys)))
++    files.append((BANK_FILE, icon_bank(KEY_SET, KEY_ICONS)))
+     lines = []
+     for rel, data in files:
+         dst = out / BANK_SET / rel
+         dst.parent.mkdir(parents=True, exist_ok=True)
+         dst.write_bytes(data)
+         lines.append(f'{BANK_SET}\t{rel}\t{len(data)}\t{hashlib.sha256(data).hexdigest()}')
+-    print(f'{BANK_SET}: {len(icons)} icons for {len(KEY_ICONS)} keys, {len(LAYOUTS)} layouts')
++    print(f'{BANK_SET}: {len(set(KEY_ICONS.values()))} icons for {len(KEY_ICONS)} keys, {len(LAYOUTS)} layouts')
+     return lines
+ 
+ 
+diff --git a/tests/prompts_bank_test.py b/tests/prompts_bank_test.py
+new file mode 100644
+index 0000000..c9953e0
+--- /dev/null
++++ b/tests/prompts_bank_test.py
+@@ -0,0 +1,115 @@
++"""Controller banks retain physical button identity; keyboard bank bytes remain unchanged."""
++import contextlib
++import hashlib
++import io
++from pathlib import Path
++import struct
++import sys
++import tempfile
++import unittest
++from unittest.mock import patch
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT / 'tools'))
++import xc2_prompts as prompts
++
++
++def decode_bank(data):
++    """Read the on-disk protocol independently of the exporter's implementation."""
++    if data[:8] != b'XC2KEYS1':
++        raise ValueError('wrong bank magic')
++    image_count, name_count = struct.unpack_from('<II', data, 8)
++    at, images, names = 16, [], {}
++    for _ in range(image_count):
++        width, height = struct.unpack_from('<HH', data, at)
++        at += 4
++        end = at + width * height * 4
++        images.append((width, height, data[at:end]))
++        at = end
++    for _ in range(name_count):
++        length = data[at]
++        at += 1
++        name = data[at:at + length].decode('utf-8')
++        at += length
++        index, = struct.unpack_from('<H', data, at)
++        at += 2
++        if name in names:
++            raise ValueError('duplicate input name')
++        names[name] = images[index]
++    if at != len(data):
++        raise ValueError('bank has trailing bytes')
++    return images, names
++
++
++class PromptBankTest(unittest.TestCase):
++    def test_exported_banks_show_physical_buttons_and_have_valid_manifest_entries(self):
++        # Independent physical-button expectations. In particular, lstick/rstick
++        # are the clicks, not the analog-stick silhouettes used elsewhere.
++        expected = {
++            'xbox': {
++                'south': 'xbox_button_a', 'east': 'xbox_button_b',
++                'west': 'xbox_button_x', 'north': 'xbox_button_y',
++                'lstick': 'xbox_ls', 'rstick': 'xbox_rs', 'l': 'xbox_lb', 'r': 'xbox_rb',
++                'start': 'xbox_button_menu', 'back': 'xbox_button_view',
++                'dpad_left': 'xbox_dpad_left', 'dpad_up': 'xbox_dpad_up',
++                'dpad_right': 'xbox_dpad_right', 'dpad_down': 'xbox_dpad_down',
++                'zl': 'xbox_lt', 'zr': 'xbox_rt',
++            },
++            'playstation': {
++                'south': 'playstation_button_cross', 'east': 'playstation_button_circle',
++                'west': 'playstation_button_square', 'north': 'playstation_button_triangle',
++                'lstick': 'playstation_button_l3', 'rstick': 'playstation_button_r3',
++                'l': 'playstation_trigger_l1', 'r': 'playstation_trigger_r1',
++                'start': 'playstation5_button_options', 'back': 'playstation5_button_create',
++                'dpad_left': 'playstation_dpad_left', 'dpad_up': 'playstation_dpad_up',
++                'dpad_right': 'playstation_dpad_right', 'dpad_down': 'playstation_dpad_down',
++                'zl': 'playstation_trigger_l2', 'zr': 'playstation_trigger_r2',
++            },
++        }
++        with tempfile.TemporaryDirectory() as directory:
++            root = Path(directory)
++            markers = {}
++            for kit_id, (kit, bindings) in enumerate(expected.items(), 1):
++                for index, glyph in enumerate(bindings.values(), 1):
++                    pixels = [[(index, kit_id, 17, 255), (index, kit_id, 199, 128)]]
++                    path = root / 'icons' / kit / (glyph + '.png')
++                    path.parent.mkdir(parents=True, exist_ok=True)
++                    prompts.write_png(path, pixels)
++                    markers[kit, glyph] = bytes(c for row in pixels for pixel in row for c in pixel)
++            out = root / 'prompts'
++            with patch.object(prompts, 'ICONS', root / 'icons'), contextlib.redirect_stdout(io.StringIO()):
++                manifest = prompts.controller_banks(out)
++            self.assertEqual(len(manifest), 2)
++            for line in manifest:
++                set_name, relative, length, digest = line.split('\t')
++                self.assertEqual(set_name, 'pads')
++                kit = Path(relative).stem
++                data = (out / set_name / relative).read_bytes()
++                self.assertEqual(int(length), len(data))
++                self.assertEqual(digest, hashlib.sha256(data).hexdigest())
++                images, names = decode_bank(data)
++                self.assertEqual(len(images), 16)
++                self.assertEqual(set(names), set(expected[kit]))
++                for name, glyph in expected[kit].items():
++                    self.assertEqual(names[name], (2, 1, markers[kit, glyph]), (kit, name))
++                for paddle in ('lpaddle1', 'rpaddle1', 'lpaddle2', 'rpaddle2'):
++                    self.assertNotIn(paddle, names)
++
++    def test_keyboard_bank_remains_byte_identical(self):
++        class SyntheticArchive:
++            def read(self, path):
++                return b'synthetic layout'
++
++        # Captured from the pre-refactor generator and the repository's CC0
++        # keyboard PNGs. The fake layouts contain no game-derived material.
++        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()):
++            out = Path(directory)
++            prompts.key_bank(SyntheticArchive(), out)
++            data = (out / 'keys/keys.bin').read_bytes()
++            self.assertEqual(len(data), 5899785)
++            self.assertEqual(hashlib.sha256(data).hexdigest(),
++                             '516b8a7bfeec131d11186316df87f2cee92dd91f329d82270458c94fd55cb6db')
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tests/prompts_pad_fixture.c b/tests/prompts_pad_fixture.c
+new file mode 100644
+index 0000000..8132851
+--- /dev/null
++++ b/tests/prompts_pad_fixture.c
+@@ -0,0 +1,111 @@
++// Use the production renderer and input-map serialization, without SDL or game files.
++#include <stdarg.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#ifdef _WIN32
++#include <direct.h>
++#else
++#include <sys/stat.h>
++#endif
++#include "../runtime/prompts_keys.c"
++
++static char bindings[ACTION_COUNT][256];
++static int fail_write;
++const char *cfg_get(const char *name) {
++    if (strncmp(name, "XC2_BIND_", 9)) return NULL;
++    for (int action = 0; action < ACTION_COUNT; action++)
++        if (!strcmp(name + 9, input_action_name(action)))
++            return bindings[action][0] ? bindings[action] : NULL;
++    return NULL;
++}
++double cfg_double(const char *name) { (void)name; return 8; }
++uint32_t input_key_char(int key) { (void)key; return 0; }
++void rt_log(const char *format, ...) {
++    va_list args;
++    va_start(args, format);
++    vfprintf(stderr, format, args);
++    fputc('\n', stderr);
++    va_end(args);
++}
++_Noreturn void rt_fatal(const char *format, ...) {
++    va_list args;
++    va_start(args, format);
++    vfprintf(stderr, format, args);
++    va_end(args);
++    exit(90);
++}
++uint8_t *plat_file_read(const char *path, uint64_t *size) {
++    FILE *file = fopen(path, "rb");
++    if (!file) return NULL;
++    if (fseek(file, 0, SEEK_END)) { fclose(file); return NULL; }
++    long length = ftell(file);
++    if (length < 0 || fseek(file, 0, SEEK_SET)) { fclose(file); return NULL; }
++    uint8_t *bytes = malloc((size_t)length + 1);
++    if (!bytes) exit(91);
++    if (fread(bytes, 1, (size_t)length, file) != (size_t)length) {
++        free(bytes); fclose(file); return NULL;
++    }
++    fclose(file);
++    *size = (uint64_t)length;
++    return bytes;
++}
++int plat_file_write(const char *path, const void *bytes, size_t length) {
++    if (fail_write) return 0;
++    FILE *file = fopen(path, "wb");
++    if (!file) return 0;
++    int ok = fwrite(bytes, 1, length, file) == length;
++    return fclose(file) == 0 && ok;
++}
++void plat_file_mkdir_p(const char *path) {
++    char directory[1800];
++    snprintf(directory, sizeof directory, "%s", path);
++    for (size_t i = 1; ; i++) {
++        if (directory[i] && directory[i] != '/' && directory[i] != '\\') continue;
++        char saved = directory[i];
++        directory[i] = 0;
++#ifdef _WIN32
++        _mkdir(directory);
++#else
++        mkdir(directory, 0777);
++#endif
++        directory[i] = saved;
++        if (!saved) break;
++    }
++}
++
++int main(int argc, char **argv) {
++    if (argc != 5) return 92;
++    const char *set = argv[3], *scenario = argv[4];
++    int layout = strstr(set, "_nintendo") ? PAD_LAYOUT_NINTENDO : PAD_LAYOUT_XBOX;
++    InputMap edited = *input_map_defaults();
++    if (!strcmp(scenario, "faces")) {
++        input_map_set_pad(&edited, B_A, layout, layout == PAD_LAYOUT_XBOX ? PAD_EAST : PAD_SOUTH);
++        input_map_set_pad(&edited, B_X, layout, layout == PAD_LAYOUT_XBOX ? PAD_NORTH : PAD_WEST);
++    } else if (!strcmp(scenario, "shoulder")) {
++        input_map_set_pad(&edited, B_A, layout, PAD_L);
++    } else if (!strcmp(scenario, "click")) {
++        input_map_set_pad(&edited, B_STICK_L, layout, PAD_RSTICK);
++    } else if (!strcmp(scenario, "dpad")) {
++        input_map_set_pad(&edited, B_UP, layout, PAD_NORTH);
++    } else if (!strcmp(scenario, "none")) {
++        input_map_set_pad(&edited, B_A, layout, PAD_NONE);
++    } else if (!strcmp(scenario, "paddle")) {
++        input_map_set_pad(&edited, B_A, layout, PAD_LPADDLE1);
++    } else if (strcmp(scenario, "defaults")) {
++        input_map_set_pad(&edited, B_A, layout, PAD_L);
++        fail_write = !strcmp(scenario, "write_fail");
++    }
++    for (int action = 0; action < ACTION_COUNT; action++)
++        input_map_line(&edited, action, bindings[action], sizeof bindings[action]);
++    input_map_load(&input_map);
++    for (int physical = PAD_SOUTH; physical < PAD_COUNT; physical++) {
++        uint8_t down[PAD_COUNT] = {0};
++        down[physical] = 1;
++        printf("BUTTON %s %llx\n", input_pad_name(physical),
++               (unsigned long long)input_map_pad_buttons(down, layout));
++    }
++    int result = prompts_pad_draw(argv[1], argv[2], set);
++    printf("DRAW %d\n", result);
++    return 0;
++}
+diff --git a/tests/prompts_pad_test.py b/tests/prompts_pad_test.py
+new file mode 100644
+index 0000000..55ac4ee
+--- /dev/null
++++ b/tests/prompts_pad_test.py
+@@ -0,0 +1,245 @@
++"""Remapped physical controller inputs and the actual C-rendered prompt files agree."""
++import contextlib
++import io
++import os
++from pathlib import Path
++import shutil
++import struct
++import subprocess
++import sys
++import tempfile
++import unittest
++from unittest.mock import patch
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT / 'tools'))
++import xc2_prompts as prompts
++
++
++ACTION_BITS = {'A': 0, 'B': 1, 'X': 2, 'Y': 3, 'L3': 4, 'R3': 5, 'L': 6, 'R': 7,
++               'ZL': 8, 'ZR': 9, 'plus': 10, 'minus': 11, 'left': 12, 'up': 13, 'right': 14, 'down': 15}
++COMMON = {'L3': 'lstick', 'R3': 'rstick', 'L': 'l', 'R': 'r', 'ZL': 'zl', 'ZR': 'zr',
++          'plus': 'start', 'minus': 'back', 'left': 'dpad_left', 'up': 'dpad_up',
++          'right': 'dpad_right', 'down': 'dpad_down'}
++GROUPS = {'dpad': [('up', 19, 0), ('left', 0, 19), ('right', 38, 19), ('down', 19, 38)],
++          'vertical': [('up', 18, 3), ('down', 18, 33)],
++          'horizontal': [('left', 3, 18), ('right', 33, 18)]}
++
++
++def assignments(nintendo, scenario):
++    original = dict(COMMON, **dict(zip('ABXY', ('east', 'south', 'north', 'west') if nintendo
++                                                else ('south', 'east', 'west', 'north'))))
++    result = dict(original)
++    if scenario == 'faces':
++        result['A'], result['B'] = original['B'], original['A']
++        result['X'], result['Y'] = original['Y'], original['X']
++    elif scenario == 'click':
++        result['L3'], result['R3'] = original['R3'], original['L3']
++    elif scenario == 'dpad':
++        top = 'X' if nintendo else 'Y'
++        result['up'], result[top] = original[top], original['up']
++    elif scenario == 'none':
++        result['A'] = None
++    elif scenario == 'paddle':
++        result['A'] = 'lpaddle1'
++    elif scenario != 'defaults':
++        result['A'], result['L'] = original['L'], original['A']
++    return original, result
++
++
++def make_texture(width, height, fmt):
++    """A game-free block-linear MIBL, with sentinel pixels outside rewritten cells."""
++    bpe, block = (16, 4) if fmt == 68 else (4, 1)
++    wb, hb = (width + block - 1) // block, (height + block - 1) // block
++    half = hb + hb // 2
++    bh = 16 if half >= 128 else 8 if half >= 64 else 4 if half >= 32 else 2 if half >= 16 else 1
++    used = ((wb * bpe + 63) // 64) * (((hb + 7) // 8 + bh - 1) // bh * bh) * 512
++    blob = bytearray(used + 40)
++    struct.pack_into('<9I4s', blob, used, len(blob), 1, width, height, 1, 2, fmt, 1, 1, b'LBIM')
++    texture = prompts.Texture(blob, len(blob))
++    if fmt == 37:
++        for offset in texture.offsets()[2]:
++            blob[offset:offset + 4] = bytes((17, 29, 43, 255))
++    return bytes(blob)
++
++
++def make_layout(path):
++    if path.endswith('button.wilay'):
++        return make_texture(512, 256, 37)
++    if path.endswith('font_icon.wilay'):
++        return make_texture(192, 96, 68)
++    if 'button_icon' in path:
++        return make_texture(288, 72, 68)
++    if 'button_push' in path:
++        return b''.join(make_texture(96, 80, 37) for _ in range(10))
++    if 'btn_circle' in path:
++        return make_texture(128, 128, 37)
++    return make_texture(32, 32, 37)
++
++
++def redraw(blob, path, painter, changed=None):
++    textures = prompts.textures(blob)
++    images = [prompts.Image(blob, texture) for texture in textures]
++    if changed is not None:
++        old = [[list(row) for row in image.px] for image in images]
++    if changed is None or path not in ('/menu/image/mnu032_btn_circle.wilay', '/menu/image/mnu001_btn.wilay') or \
++            ('B' if 'circle' in path else 'plus') in changed:
++        prompts.LAYOUTS[path](images, painter)
++    # Palette/push generation draws all four icons. Only changed controller cells
++    # belong to this request; retain the selected set's other already styled art.
++    if changed is not None and 'button_icon' in path:
++        for index, button in enumerate('ABXY'):
++            if button not in changed:
++                for row in range(72):
++                    images[-1].px[row][index * 72:(index + 1) * 72] = old[-1][row][index * 72:(index + 1) * 72]
++                # Re-encoding an untouched BC block can change its quantized
++                # colours. Retain its original bytes as the C renderer does.
++                image = images[-1]
++                image.dirty = {(x, y) for x, y in image.dirty
++                               if not index * 72 <= x * image.tex.blk < (index + 1) * 72}
++    if changed is not None and 'button_push' in path:
++        for index, button in enumerate('AABBXXYY'):
++            if button not in changed:
++                images[2 + index].px = old[2 + index]
++                images[2 + index].dirty.clear()
++    for image in images:
++        blob = image.encode(blob)
++    return blob
++
++
++class MappedPainter(prompts.Painter):
++    def __init__(self, set_name, mapping, original):
++        super().__init__(set_name)
++        self.changed = {button for button in original if original[button] != mapping[button]}
++        physical = prompts.PAD_BANK_ICONS[self.kit]
++        for button, name in mapping.items():
++            self.names = dict(self.names)
++            self.names[button] = physical.get(name)
++        for name, members in GROUPS.items():
++            if any(button in self.changed for button, _, _ in members):
++                self.changed.add(name)
++                group = f'test_{name}'
++                prompts.KEY_GROUPS[group] = [(physical[mapping[button]], x, y) for button, x, y in members
++                                             if mapping[button] in physical]
++                self.names[name] = group
++
++    def has(self, button):
++        return button in self.changed
++
++    def atlas_cell(self, button, size):
++        if self.names.get(button) is None:
++            return prompts.styled(prompts.blank(size, size), scale=size / 64)
++        return super().atlas_cell(button, size)
++
++    def palette(self, button, size, w=None, h=None):
++        if self.names.get(button) is None:
++            return prompts.styled(prompts.blank(w or size, h or size), face=prompts.TEAL,
++                                  letters=prompts.WHITE, rim=prompts.darker(prompts.TEAL),
++                                  scale=size / 64, glow=False)
++        return super().palette(button, size, w, h)
++
++
++class ControllerPromptTest(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        default = 'C:/msys64/ucrt64/bin/clang.exe' if os.name == 'nt' else 'clang'
++        cc = shutil.which(os.environ.get('CC', default))
++        if not cc:
++            if os.environ.get('XC2_TEST_REQUIRE_DEPS') == '1':
++                raise AssertionError('Clang required')
++            raise unittest.SkipTest('Clang required')
++        cls.temporary = tempfile.TemporaryDirectory()
++        cls.addClassCleanup(cls.temporary.cleanup)
++        cls.root = Path(cls.temporary.name)
++        cls.executable = cls.root / ('fixture.exe' if os.name == 'nt' else 'fixture')
++        built = subprocess.run([cc, '-std=gnu17', '-O2', '-I', str(ROOT / 'runtime'),
++                                str(ROOT / 'tests/prompts_pad_fixture.c'), str(ROOT / 'runtime/input_map.c'),
++                                '-lm', '-o', str(cls.executable)], capture_output=True, text=True, timeout=60)
++        if built.returncode:
++            raise AssertionError(built.stdout + built.stderr)
++        cls.icons = cls.root / 'icons'
++        for kit, names in prompts.PAD_BANK_ICONS.items():
++            all_names = set(names.values()) | set(prompts.PAD[kit].values()) | set(prompts.FACE[kit])
++            for index, name in enumerate(sorted(all_names), 1):
++                # Distinct punched-out marks in an opaque white button, with
++                # transparent surroundings: exercising styling, not solid tiles.
++                pixels = [[(255, 255, 255, 255) if 3 <= x < 29 and 3 <= y < 29 else (0, 0, 0, 0)
++                           for x in range(32)] for y in range(32)]
++                for x in range(7, 25):
++                    pixels[7 + index % 12][x] = (0, 0, 0, 0)
++                for y in range(7, 25):
++                    pixels[y][7 + index // 12] = (0, 0, 0, 0)
++                path = cls.icons / kit / (name + '.png')
++                path.parent.mkdir(parents=True, exist_ok=True)
++                prompts.write_png(path, pixels)
++        cls.icon_patch = patch.object(prompts, 'ICONS', cls.icons)
++        cls.icon_patch.start()
++        cls.addClassCleanup(cls.icon_patch.stop)
++        cls.sets = ('playstation', 'playstation_nintendo', 'xbox', 'xbox_nintendo')
++        cls.base = cls.root / 'base'
++        with contextlib.redirect_stdout(io.StringIO()):
++            prompts.controller_banks(cls.base)
++        for set_name in cls.sets:
++            painter = prompts.Painter(set_name)
++            for path in prompts.LAYOUTS:
++                data = redraw(make_layout(path), path, painter)
++                destination = cls.base / set_name / path.lstrip('/')
++                destination.parent.mkdir(parents=True, exist_ok=True)
++                destination.write_bytes(data)
++
++    def check_case(self, set_name, scenario):
++        with tempfile.TemporaryDirectory(dir=self.root) as directory:
++            case = Path(directory)
++            folder, output = case / 'prompts', case / 'bound'
++            shutil.copytree(self.base, folder)
++            if scenario == 'missing_bank':
++                (folder / 'pads' / (set_name.split('_')[0] + '.bin')).unlink()
++            if scenario == 'missing_layout':
++                (folder / set_name / 'menu/image/button.wilay').unlink()
++            run = subprocess.run([str(self.executable), str(folder), str(output), set_name, scenario],
++                                 capture_output=True, text=True, timeout=30)
++            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
++            actual_buttons, result = {}, None
++            for line in run.stdout.splitlines():
++                words = line.split()
++                if words[0] == 'BUTTON':
++                    actual_buttons[words[1]] = int(words[2], 16)
++                elif words[0] == 'DRAW':
++                    result = int(words[1])
++            original, mapping = assignments('_nintendo' in set_name, scenario)
++            expected_buttons = {name: 0 for name in actual_buttons}
++            for action, physical in mapping.items():
++                if physical:
++                    expected_buttons[physical] |= 1 << ACTION_BITS[action]
++            self.assertEqual(actual_buttons, expected_buttons, (set_name, scenario))
++            if scenario in ('defaults', 'missing_bank', 'missing_layout', 'write_fail'):
++                self.assertEqual(result, 0, run.stdout + run.stderr)
++                self.assertFalse(any(output.rglob('*.wilay')))
++                return
++            self.assertEqual(result, 1, run.stdout + run.stderr)
++            painter = MappedPainter(set_name, mapping, original)
++            for path in prompts.LAYOUTS:
++                before = (folder / set_name / path.lstrip('/')).read_bytes()
++                expected = redraw(before, path, painter, painter.changed)
++                actual = (output / path.lstrip('/')).read_bytes()
++                self.assertEqual(actual, expected, (set_name, scenario, path))
++
++    def test_default_layouts_keep_the_static_art(self):
++        for set_name in self.sets:
++            with self.subTest(set_name=set_name):
++                self.check_case(set_name, 'defaults')
++
++    def test_face_swaps_match_input_bits_in_both_layouts_and_brands(self):
++        for set_name in self.sets:
++            with self.subTest(set_name=set_name):
++                self.check_case(set_name, 'faces')
++
++    def test_other_remaps_and_safe_fallbacks(self):
++        for scenario in ('shoulder', 'click', 'dpad', 'none', 'paddle',
++                         'missing_bank', 'missing_layout', 'write_fail'):
++            with self.subTest(scenario=scenario):
++                self.check_case('playstation', scenario)
++
++
++if __name__ == '__main__':
++    unittest.main()

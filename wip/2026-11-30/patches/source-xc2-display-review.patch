@@ -1,0 +1,713 @@
+diff --git a/.github/workflows/custom-resolution-tests.yml b/.github/workflows/custom-resolution-tests.yml
+new file mode 100644
+index 0000000..49b499c
+--- /dev/null
++++ b/.github/workflows/custom-resolution-tests.yml
+@@ -0,0 +1,43 @@
++name: Custom resolution tests
++
++on:
++  push:
++  pull_request:
++
++permissions:
++  contents: read
++
++jobs:
++  custom_resolution:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++      - uses: actions/setup-python@v5
++        with:
++          python-version: "3.14"
++      - name: Install native test tools
++        run: |
++          sudo apt-get update
++          sudo apt-get install -y clang binutils
++      - name: Prepare the release's pinned Vulkan and VMA headers
++        run: |
++          python - <<'PY'
++          import os
++          import sys
++          from pathlib import Path
++          sys.path.insert(0, 'tools')
++          from make_release import unpack
++          vma = unpack('vma') / 'ucrt64/include/vma'
++          vulkan = unpack('vulkan-headers') / 'ucrt64/include'
++          assert (vma / 'vk_mem_alloc.h').is_file()
++          assert (vulkan / 'vulkan/vulkan.h').is_file()
++          with Path(os.environ['GITHUB_ENV']).open('a', encoding='utf-8') as out:
++              out.write(f'VMA_INCLUDE_DIR={vma}\nVULKAN_INCLUDE_DIR={vulkan}\n')
++          PY
++      - name: Check custom-aspect geometry and actual menu popup without a GPU
++        env:
++          CC: clang
++          XC2_TEST_REQUIRE_DEPS: "1"
++        run: |
++          python tests/aspect_layout_test.py
++          python tests/resolution_editor_test.py
+diff --git a/docs/custom-resolution.md b/docs/custom-resolution.md
+new file mode 100644
+index 0000000..c84bea6
+--- /dev/null
++++ b/docs/custom-resolution.md
+@@ -0,0 +1,27 @@
++# Custom game dimensions
++
++On the Screen tab, Custom game resolution opens a staged width/height dialog. Adjust either slider with the mouse,
++keyboard or controller; the minus and plus buttons permit exact two-pixel adjustments. Apply stores the resolution
++in `xc2.ini`; Cancel, Escape or the controller's cancel button leaves it unchanged. Restart to render at the new size.
++An environment override disables this setting, as it does the preset resolution row.
++
++The range is 640–7680 pixels wide and 360–4320 high, using even dimensions. The game may reduce large resolutions
++to fit its graphics-heap limit, approximately preserving their aspect ratio, then scale the picture to the window.
++This remains distinct from Window size and Fit picture: stretching a 16:9 picture does not create a wider view.
++
++Fit the interface to wide screens remains on by default. The existing wide-screen patches center menus and move the
++outer field/battle HUD toward the screen edges. The host geometry regression covers preset and non-preset aspect
++ratios, clamped dimensions, title/menu/field classification and opting out. It does not demonstrate visual correctness
++for every game scene or release. This change exposes the existing renderer dimensions; it does not claim a new fix
++for all layout artifacts.
++
++Run `python tests/aspect_layout_test.py` and `python tests/resolution_editor_test.py` for game-free checks. The popup
++fixture uses the actual menu and Dear ImGui with simulated input, no GPU. It checks staged edits, Apply, keyboard and
++controller cancellation, exact keyboard/controller button adjustments, environment locking, parsing and range checks.
++These checks pass on Windows and Ubuntu 26.04 under WSL2 with Clang 21. A Linux CI job is also provided. Compiling the
++actual menu requires a compiler supporting its existing `#embed` font directive and Vulkan/VMA headers, even though
++the test creates no device. This is native Linux CPU execution under WSL2, not a full Linux game or display test.
++
++VRR is separate from custom aspect ratios and remains unverified. A driver exposing FIFO, Mailbox or Immediate
++presentation is not proof that a panel supports or is currently using variable refresh. A Linux VM or software Vulkan
++implementation can validate code and presentation fallbacks, but cannot establish physical adaptive-sync operation.
+diff --git a/runtime/ui/menu.cpp b/runtime/ui/menu.cpp
+index 7935cb4..01ab572 100644
+--- a/runtime/ui/menu.cpp
++++ b/runtime/ui/menu.cpp
+@@ -21,6 +21,7 @@
+ #include "backends/imgui_impl_vulkan.h"
+ #include "ui/binds_page.h"
+ #include "ui/option_rows.h"
++#include "ui/resolution_editor.h"
+ 
+ extern "C" {
+ #include "cfg.h"
+@@ -477,6 +478,49 @@ static void row_output_res(void) {
+     opt_choice_list("XC2_OUTPUT_RES", UI_MENU_OUTPUT_RES, vals, names, N, UI_MENU_OUTPUT_RES_DESC);
+ }
+ 
++static ResolutionEditor resolution_editor;
++static bool resolution_modal;
++
++static bool row_custom_resolution(void) {
++    // Use the setting key so environment overrides disable this row too.
++    ImGui::PushID("custom_resolution");
++    bool open = opt_button("XC2_OUTPUT_RES", UI_MENU_CUSTOM_RES, UI_MENU_CUSTOM_RES_DESC);
++    ImGui::PopID();
++    if (open) resolution_editor.begin(cfg_value("XC2_OUTPUT_RES"));
++    return open;
++}
++
++static void custom_resolution_popup(bool open) {
++    if (open) ImGui::OpenPopup("##custom_resolution");
++    resolution_modal = false;
++    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
++    if (!ImGui::BeginPopupModal("##custom_resolution", nullptr,
++                               ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize)) return;
++    resolution_modal = true;
++    ImGui::TextUnformatted(menu_text(UI_MENU_CUSTOM_RES));
++    ResolutionEditor::dimension(menu_text(UI_MENU_RES_WIDTH), resolution_editor.width, 640, 7680);
++    ResolutionEditor::dimension(menu_text(UI_MENU_RES_HEIGHT), resolution_editor.height, 360, 4320);
++    ImGui::TextUnformatted(menu_text(UI_MENU_AFTER_RESTART));
++    bool close = ImGui::Button(menu_text(UI_SWKBD_CANCEL));
++    if (ImGui::IsWindowAppearing()) ImGui::SetItemDefaultFocus();
++    ImGui::SameLine();
++    char value[32];
++    bool valid = resolution_editor.value(value) && !cfg_from_env("XC2_OUTPUT_RES");
++    ImGui::BeginDisabled(!valid);
++    if (ImGui::Button(menu_text(UI_MENU_RES_APPLY))) {
++        cfg_set("XC2_OUTPUT_RES", value);
++        opt_save_soon();
++        close = true;
++    }
++    ImGui::EndDisabled();
++    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) close = true;
++    if (close) {
++        ImGui::CloseCurrentPopup();
++        opt_focus_key("XC2_OUTPUT_RES");
++    }
++    ImGui::EndPopup();
++}
++
+ static void row_render_scale(void) {
+     static const char *const vals[] = {"game", "50", "67", "75", "100"};
+     enum { N = sizeof vals / sizeof *vals };
+@@ -611,6 +655,7 @@ static void tab_screen(float scale) {
+     opt_choice("XC2_PERF_OVERLAY", UI_MENU_PERF_OVERLAY, perf, 3, UI_MENU_PERF_OVERLAY_DESC);
+     opt_group(UI_MENU_GRAPHICS);
+     row_output_res();
++    bool custom = row_custom_resolution();
+     opt_toggle("XC2_HUD_CENTER", UI_MENU_HUD_CENTER, UI_MENU_HUD_CENTER_DESC);   // resolution.c wide_hud
+     row_render_scale();
+     opt_toggle("XC2_GAME_TAA", UI_MENU_GAME_TAA, UI_MENU_GAME_TAA_DESC);
+@@ -624,6 +669,7 @@ static void tab_screen(float scale) {
+     if (vk_fsr1_usable()) opt_slider("XC2_SHARPNESS", UI_MENU_SHARPNESS, 0, 100, UI_MENU_SHARPNESS_DESC, 5, "%.0f %%");
+     rows_fsr();
+     opt_end();
++    custom_resolution_popup(custom);
+ }
+ 
+ static void tab_game(float scale) {
+@@ -1020,7 +1066,7 @@ static void layout_menu(uint32_t w, uint32_t h, float scale) {
+     ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - ImGui::CalcTextSize(version).x);
+     ImGui::TextDisabled("%s", version);
+ 
+-    int step = g_modal || binds_modal()                                                                  ? 0
++    int step = g_modal || resolution_modal || binds_modal()                                              ? 0
+              : ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_E, false) ? 1
+              : ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_Q, false) ? -1
+                                                                                                          : 0;
+@@ -1072,8 +1118,9 @@ static void layout_menu(uint32_t w, uint32_t h, float scale) {
+     if (ImGui::Button(cont, ImVec2(bw, 0))) set_open(0);
+     ImGui::SameLine();
+     if (ImGui::Button(quit, ImVec2(bw, 0))) gfx_window_request_close();
+-    bool was_modal = g_modal || binds_modal();
++    bool was_modal = g_modal || resolution_modal || binds_modal();
+     if (g_tab != TAB_ADVANCED) g_modal = false;
++    if (g_tab != TAB_SCREEN) resolution_modal = false;
+     if (!was_modal && (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)))
+         set_open(0);
+     ImGui::End();
+@@ -1400,6 +1447,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
+         g_focus_page = g_tab_request >= 0 ? g_tab_request : g_tab;   // opening: the first row has the cursor
+         if (GImGui->OpenPopupStack.Size) ImGui::ClosePopupToLevel(0, false);   // a confirmation left open on closing
+         g_modal = false;
++        resolution_modal = false;
+     }
+     io.DisplaySize = ImVec2((float)t->width, (float)t->height);
+     double dt = g_last_ns ? (t0 - g_last_ns) / 1e9 : 1 / 60.0;
+diff --git a/runtime/ui/resolution_editor.h b/runtime/ui/resolution_editor.h
+new file mode 100644
+index 0000000..2cf13bf
+--- /dev/null
++++ b/runtime/ui/resolution_editor.h
+@@ -0,0 +1,44 @@
++// Staged custom game dimensions: no setting changes until Apply. Even sizes
++// match resolution.c's normalization; the renderer may reduce them further for its memory budget.
++#pragma once
++#include <stdio.h>
++#include "imgui.h"
++
++struct ResolutionEditor {
++    int width = 1280, height = 720;
++    void begin(const char *value) {
++        unsigned w, h;
++        char tail;
++        if (value && sscanf(value, "%ux%u%c", &w, &h, &tail) == 2 &&
++            w >= 640 && w <= 7680 && h >= 360 && h <= 4320) {
++            width = (int)w & ~1;
++            height = (int)h & ~1;
++        } else width = 1280, height = 720;
++    }
++    bool value(char out[32]) const {
++        if (width < 640 || width > 7680 || height < 360 || height > 4320 || (width | height) & 1) return false;
++        snprintf(out, 32, "%dx%d", width, height);
++        return true;
++    }
++    // Mouse drag or keyboard/controller left/right adjusts even dimensions. No text
++    // input is needed, so this works with both existing window event adapters.
++    static void dimension(const char *label, int &pixels, int lo, int hi) {
++        ImGui::PushID(label);
++        ImGui::TextUnformatted(label);
++        int half = pixels / 2;
++        ImGui::SetNextItemWidth(300 * ImGui::GetFontSize() / 16);
++        ImGui::SliderInt("##size", &half, lo / 2, hi / 2, "", ImGuiSliderFlags_NoInput);
++        pixels = half * 2;
++        ImGui::SameLine();
++        ImGui::Text("%d", pixels);
++        ImGui::SameLine();
++        ImGui::BeginDisabled(pixels <= lo);
++        if (ImGui::SmallButton("-")) pixels -= 2;
++        ImGui::EndDisabled();
++        ImGui::SameLine();
++        ImGui::BeginDisabled(pixels >= hi);
++        if (ImGui::SmallButton("+")) pixels += 2;
++        ImGui::EndDisabled();
++        ImGui::PopID();
++    }
++};
+diff --git a/runtime/ui_text.c b/runtime/ui_text.c
+index f45d704..a591098 100644
+--- a/runtime/ui_text.c
++++ b/runtime/ui_text.c
+@@ -58,6 +58,9 @@ static const char *const text_en[UI_TEXT_COUNT] = {
+     [UI_PERF_LINE_FPS_FG] = "%.0f / %.0f fps",
+     [UI_MENU_GRAPHICS] = "Picture",
+     [UI_MENU_OUTPUT_RES] = "Game resolution",
++    [UI_MENU_CUSTOM_RES] = "Custom game resolution",
++    [UI_MENU_CUSTOM_RES_DESC] = "Choose an even width and height for any aspect ratio. Adjust with the mouse or left/right on a keyboard or controller, then Apply. Restart to use it. Higher resolutions need more graphics memory; the game reduces sizes beyond its memory limit while keeping their shape.",
++    [UI_MENU_RES_WIDTH] = "Width", [UI_MENU_RES_HEIGHT] = "Height", [UI_MENU_RES_APPLY] = "Apply",
+     [UI_MENU_OUTPUT_RES_DESC] = "The size the game draws its picture and interface in; the game's own is 1280 x 720. Above it the game needs "
+                                 "more video memory and GPU time. A size beyond the game's graphics memory is drawn "
+                                 "smaller at the same shape (3840 x 1600 as 3536 x 1472, 5120 x 1440 as 4304 x 1210) "
+@@ -412,6 +415,9 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
+     [UI_PERF_LINE_FPS_FG] = "%.0f / %.0f FPS",
+     [UI_MENU_GRAPHICS] = "图像与分辨率",
+     [UI_MENU_OUTPUT_RES] = "游戏内部分辨率",
++    [UI_MENU_CUSTOM_RES] = "自定义游戏分辨率",
++    [UI_MENU_CUSTOM_RES_DESC] = "为任意宽高比选择偶数宽度和高度。用鼠标或键盘、控制器左右键调整，然后应用。重启后生效。高分辨率占用更多显存，超过游戏内存限制时会按比例缩小。",
++    [UI_MENU_RES_WIDTH] = "宽度", [UI_MENU_RES_HEIGHT] = "高度", [UI_MENU_RES_APPLY] = "应用",
+     [UI_MENU_OUTPUT_RES_DESC] = "游戏渲染画面与 UI 界面的分辨率；主机原版为 1280 × 720。提高此分辨率会占用更多显存和 GPU 性能。"
+                                 "超出游戏显存上限的尺寸会以相同比例缩小绘制（3840 × 1600 为 3536 × 1472，5120 × 1440 为 4304 × 1210），再缩放到窗口。"
+                                 "21:9 与 32:9 会在两侧显示更多场景；除非开启“界面适配宽屏”，否则界面会留在左侧的 16:9 区域内。",
+@@ -715,6 +721,9 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
+     [UI_PERF_LINE_FPS_FG] = "%.0f / %.0f FPS",
+     [UI_MENU_GRAPHICS] = "影像與解析度",
+     [UI_MENU_OUTPUT_RES] = "遊戲內部解析度",
++    [UI_MENU_CUSTOM_RES] = "自訂遊戲解析度",
++    [UI_MENU_CUSTOM_RES_DESC] = "為任意寬高比選擇偶數寬度和高度。以滑鼠或鍵盤、控制器左右鍵調整，然後套用。重新啟動後生效。高解析度需要更多顯示記憶體，超過遊戲記憶體限制時會按比例縮小。",
++    [UI_MENU_RES_WIDTH] = "寬度", [UI_MENU_RES_HEIGHT] = "高度", [UI_MENU_RES_APPLY] = "套用",
+     [UI_MENU_OUTPUT_RES_DESC] = "遊戲繪製畫面與介面所使用的解析度；主機原版為 1280 × 720。提高此解析度會增加顯示記憶體與 GPU 負載。"
+                                 "超出遊戲顯示記憶體上限的尺寸會以相同比例縮小繪製（3840 × 1600 為 3536 × 1472，5120 × 1440 為 4304 × 1210），再縮放到視窗。"
+                                 "21:9 與 32:9 會在兩側顯示更多場景；除非開啟「介面適配寬螢幕」，否則介面會留在左側的 16:9 區域內。",
+diff --git a/runtime/ui_text.h b/runtime/ui_text.h
+index 60d58a6..8388466 100644
+--- a/runtime/ui_text.h
++++ b/runtime/ui_text.h
+@@ -36,6 +36,7 @@ typedef enum {
+     UI_PERF_LINE_FPS, UI_PERF_LINE_FPS_FG,
+     UI_MENU_GRAPHICS,         // group heading over the resolution rows
+     UI_MENU_OUTPUT_RES, UI_MENU_OUTPUT_RES_DESC,
++    UI_MENU_CUSTOM_RES, UI_MENU_CUSTOM_RES_DESC, UI_MENU_RES_WIDTH, UI_MENU_RES_HEIGHT, UI_MENU_RES_APPLY,
+     UI_MENU_HUD_CENTER, UI_MENU_HUD_CENTER_DESC,
+     UI_MENU_RENDER_SCALE, UI_MENU_RENDER_SCALE_DESC, UI_MENU_RENDER_SCALE_GAME,
+     UI_MENU_UPSCALER, UI_MENU_UPSCALER_DESC, UI_MENU_UPSCALER_FSR, UI_MENU_UPSCALER_BILINEAR,
+diff --git a/tests/aspect_layout_fixture.c b/tests/aspect_layout_fixture.c
+new file mode 100644
+index 0000000..a1c2711
+--- /dev/null
++++ b/tests/aspect_layout_fixture.c
+@@ -0,0 +1,50 @@
++// Exercise actual resolution selection and HUD patch parameters without a game or GPU.
++#include <stdarg.h>
++#include "../runtime/resolution.c"
++static const char *requested;
++static int hud_requested, hud_enabled, title_active;
++const char *cfg_value(const char *name) { return !strcmp(name, "XC2_OUTPUT_RES") ? requested : "game"; }
++const char *cfg_get(const char *name) { (void)name; return NULL; }
++int rt_patch_set(const char *name) { return !strcmp(name, "xc2res") ? 1 : !strcmp(name, "xc2wide") ? 2 : -1; }
++int rt_patch_enabled(int set) { return set == 2 && hud_requested; }
++void rt_patch_switch(int set, int on) { if (set == 2) hud_enabled = on; }
++int mods_status_replaces(const char *name) { (void)name; return 0; }
++// Other entry points in the full translation unit are not used by this fixture.
++void *rt_patch_page(void) { abort(); }
++int rt_patch_held(int set) { (void)set; abort(); }
++int rt_linked_modules(RtModule *out, int max) { (void)out; (void)max; abort(); }
++int vk_scene_size(unsigned out[2]) { (void)out; abort(); }
++int plat_mem_read(uint64_t a, void *out, size_t n) {
++    if (!title_active || n != 8) return 0;
++    uint64_t value;
++    if (a == RT_MAIN_BASE + 0xc232e8) value = 0x12340000;
++    else if (a == 0x12340000 + 0x1a0) value = 1;
++    else return 0;
++    memcpy(out, &value, sizeof value);
++    return 1;
++}
++void rt_log(const char *format, ...) { (void)format; }
++static float getf(const uint8_t *p, int offset) { float f; memcpy(&f, p + offset, 4); return f; }
++int main(int argc, char **argv) {
++    if (argc != 5) return 2;
++    requested = argv[1];
++    hud_requested = atoi(argv[2]);
++    title_active = atoi(argv[4]);
++    if (!xc2_decide()) return 3;
++    uint8_t page[512] = {0};
++    wide_hud(page);
++    float layers = (float)atoi(argv[3]) * getf(page, 0x9c);
++    memcpy(page + 0xb4, &layers, sizeof layers);
++    res_hud_frame();
++    uint32_t fixed;
++    memcpy(&fixed, page + 0x100, sizeof fixed);
++    printf("{\"width\":%u,\"height\":%u,\"extra_mib\":%llu,\"enabled\":%d,"
++           "\"left\":%.9g,\"shift\":%.9g,\"stretch\":%.9g,\"bounds\":%.9g,"
++           "\"max_move\":%.9g,\"unit\":%.9g,\"field\":%.9g,\"thin\":%.9g,"
++           "\"layer_counter_after\":%.9g,\"to_1080\":%u}\n",
++           X.w, X.h, (unsigned long long)(X.extra >> 20), hud_enabled,
++           getf(page, 0x8c), getf(page, 0x90), getf(page, 0x9c), getf(page, 0xa0),
++           getf(page, 0xac), getf(page, 0xd0), getf(page, 0xb0), getf(page, 0xe4),
++           getf(page, 0xb4), fixed);
++    return 0;
++}
+diff --git a/tests/aspect_layout_test.py b/tests/aspect_layout_test.py
+new file mode 100644
+index 0000000..babea36
+--- /dev/null
++++ b/tests/aspect_layout_test.py
+@@ -0,0 +1,85 @@
++"""Independent pixel-space invariants for production custom-aspect HUD parameters."""
++import json
++import math
++import os
++from pathlib import Path
++import shutil
++import subprocess
++import tempfile
++import unittest
++
++ROOT = Path(__file__).resolve().parents[1]
++
++
++class AspectLayoutTest(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        default = 'C:/msys64/ucrt64/bin/clang.exe' if os.name == 'nt' else 'clang'
++        cc = shutil.which(os.environ.get('CC', default))
++        if not cc:
++            if os.environ.get('XC2_TEST_REQUIRE_DEPS') == '1':
++                raise AssertionError('Clang required')
++            raise unittest.SkipTest('Clang required')
++        cls.temp = tempfile.TemporaryDirectory()
++        cls.addClassCleanup(cls.temp.cleanup)
++        cls.exe = Path(cls.temp.name) / ('aspect.exe' if os.name == 'nt' else 'aspect')
++        build = subprocess.run([cc, '-std=gnu17', '-O2', '-ffunction-sections', '-fdata-sections',
++                                '-I', str(ROOT / 'runtime'), str(ROOT / 'tests/aspect_layout_fixture.c'),
++                                '-Wl,--gc-sections', '-lm', '-o', str(cls.exe)],
++                               capture_output=True, text=True, timeout=60)
++        if build.returncode:
++            raise AssertionError(build.stdout + build.stderr)
++
++    def case(self, size, enabled=1, layers=0, title=0):
++        run = subprocess.run([str(self.exe), size, str(enabled), str(layers), str(title)],
++                             capture_output=True, text=True, check=True, timeout=5)
++        return json.loads(run.stdout)
++
++    def test_custom_wide_shapes_center_and_cover_the_frame(self):
++        # Include non-preset shapes and requests above the guest graphics-heap limit.
++        for size in ('2560x1080', '3440x1440', '5120x1440', '3200x1200', '3840x1200',
++                     '5760x1080', '5120x2160', '7680x2160'):
++            with self.subTest(size=size):
++                r = self.case(size)
++                w, h = r['width'], r['height']
++                self.assertEqual(r['enabled'], 1)
++                self.assertLessEqual(r['extra_mib'], 1080)
++                self.assertEqual(w % 2, 0)
++                self.assertEqual(h % 2, 0)
++                # Convert clip coordinates to physical pixels. The design keeps its
++                # 16:9 shape, has equal side margins, and stays vertically full-height.
++                left = (r['left'] + 1) * w / 2
++                right = (-r['left'] + 1) * w / 2
++                self.assertAlmostEqual(left, w - right, delta=0.002)
++                self.assertAlmostEqual((right - left) / h, 16 / 9, delta=2e-6)
++                # World markers subtract the same margin in design units.
++                self.assertAlmostEqual(r['shift'] * h / 720, left, delta=0.002)
++                # Full-screen layers span the output and captured panes retain their margin.
++                self.assertAlmostEqual(-r['left'] * (1 + r['stretch']), 1, delta=2e-6)
++                self.assertAlmostEqual(r['bounds'] * w, left, delta=0.002)
++                # Outermost HUD groups reach the actual frame edges.
++                self.assertAlmostEqual(r['left'] - r['max_move'], -1, delta=2e-6)
++                self.assertAlmostEqual(-r['left'] + r['max_move'], 1, delta=2e-6)
++                self.assertGreater(r['unit'], 0)
++
++    def test_regular_and_narrow_shapes_keep_existing_width_fit(self):
++        for size in ('1280x720', '1920x1080', '2560x1440', '1280x800', '1920x1200', '1440x1080'):
++            with self.subTest(size=size):
++                r = self.case(size)
++                self.assertEqual(r['enabled'], 0)
++                self.assertEqual(r['left'], -1)
++                self.assertEqual(r['stretch'], 0)
++
++    def test_hud_opt_out_and_menu_field_classification(self):
++        self.assertEqual(self.case('3200x1200', enabled=0)['enabled'], 0)
++        for layers, title, field in ((0, 0, 1), (8, 0, 1), (9, 0, 0), (0, 1, 0)):
++            with self.subTest(layers=layers, title=title):
++                r = self.case('3200x1200', layers=layers, title=title)
++                self.assertEqual(r['field'], field)
++                self.assertEqual(r['layer_counter_after'], 0)
++                self.assertTrue(math.isfinite(r['thin']))
++                self.assertEqual(r['thin'] == 0, not field)
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tests/resolution_editor_fixture.cpp b/tests/resolution_editor_fixture.cpp
+new file mode 100644
+index 0000000..6577d9c
+--- /dev/null
++++ b/tests/resolution_editor_fixture.cpp
+@@ -0,0 +1,135 @@
++// Actual menu popup and ImGui, rendered headlessly. No device or game is created.
++#include "../runtime/ui/menu.cpp"
++#ifdef _WIN32
++#include <windows.h>
++#include <stdlib.h>
++#endif
++static char saved[32];
++static int writes, saves, locked;
++extern "C" const char *cfg_value(const char *) { return "3200x1200"; }
++extern "C" int cfg_from_env(const char *) { return locked; }
++extern "C" void cfg_set(const char *key, const char *value) {
++    if (strcmp(key, "XC2_OUTPUT_RES")) abort();
++    snprintf(saved, sizeof saved, "%s", value);
++    writes++;
++}
++extern "C" const char *menu_text(UiTextId id) {
++    switch (id) {
++    case UI_MENU_CUSTOM_RES: return "Custom game resolution";
++    case UI_MENU_RES_WIDTH: return "Width";
++    case UI_MENU_RES_HEIGHT: return "Height";
++    case UI_MENU_RES_APPLY: return "Apply";
++    case UI_SWKBD_CANCEL: return "Cancel";
++    case UI_MENU_AFTER_RESTART: return "after restart";
++    default: abort();
++    }
++}
++void opt_save_soon(void) { saves++; }
++void opt_focus_key(const char *) {}
++#define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); exit(42); } } while (0)
++
++static ImRect apply_rect;
++static void focus_dimension(const char *name, const char *control) {
++    ImGuiWindow *popup = ImGui::FindWindowByName("##custom_resolution");
++    CHECK(popup);
++    ImGuiID seed = ImHashStr(name, 0, popup->IDStack.back());
++    ImGuiID id = ImHashStr(control, 0, seed);
++    ImGui::SetNavWindow(popup);
++    ImGui::SetFocusID(id, popup);
++    ImGui::SetNavCursorVisible(true);
++}
++static void frame(bool open = false) {
++    ImGui::NewFrame();
++    ImGui::SetNextWindowPos(ImVec2(0, 0));
++    ImGui::SetNextWindowSize(ImVec2(1000, 700));
++    ImGui::Begin("Host");
++    custom_resolution_popup(open);
++    if (ImGuiWindow *popup = ImGui::FindWindowByName("##custom_resolution")) {
++        ImVec2 end = popup->DC.CursorPosPrevLine;
++        float width = ImGui::CalcTextSize("Apply").x + ImGui::GetStyle().FramePadding.x * 2;
++        apply_rect = ImRect(end.x - width, end.y, end.x, end.y + ImGui::GetFrameHeight());
++    }
++    ImGui::End();
++    ImGui::Render();
++}
++int main(int argc, char **argv) {
++#ifdef _WIN32
++    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
++    _set_error_mode(_OUT_TO_STDERR);
++#endif
++    CHECK(argc == 2);
++    // Strict parse, range validation and even normalization on dialog entry.
++    char value[32];
++    ResolutionEditor model;
++    model.begin("3201x1201");
++    CHECK(model.value(value) && !strcmp(value, "3200x1200"));
++    const char *invalid[] = {"", "0x0", "639x720", "7682x4320", "1920x1080junk", "999999x720"};
++    for (const char *bad : invalid) {
++        model.begin(bad);
++        CHECK(model.value(value) && !strcmp(value, "1280x720"));
++    }
++    model.width = 3201;
++    CHECK(!model.value(value));
++    model.width = 3200;
++    model.height = 0;
++    CHECK(!model.value(value));
++    ImGui::CreateContext();
++    ImGuiIO &io = ImGui::GetIO();
++    io.IniFilename = NULL;
++    io.DisplaySize = ImVec2(1000, 700);
++    io.DeltaTime = 1.0f / 60;
++    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
++    unsigned char *pixels;
++    int w, h;
++    io.Fonts->GetTexDataAsRGBA32(&pixels, &w, &h);
++    resolution_editor.begin("3200x1200");
++    frame(true);
++    frame();
++    CHECK(writes == 0 && saves == 0 && resolution_modal);
++    if (!strcmp(argv[1], "pad_adjust") || !strcmp(argv[1], "key_adjust")) {
++        io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
++        ImGuiKey activate = !strcmp(argv[1], "pad_adjust") ? ImGuiKey_GamepadFaceDown : ImGuiKey_Enter;
++        focus_dimension("Width", "+");
++        io.AddKeyEvent(activate, true);
++        frame();
++        io.AddKeyEvent(activate, false);
++        frame();
++        CHECK(resolution_editor.width == 3202 && resolution_editor.height == 1200);
++        focus_dimension("Height", "-");
++        io.AddKeyEvent(activate, true);
++        frame();
++        io.AddKeyEvent(activate, false);
++        frame();
++        CHECK(resolution_editor.width == 3202 && resolution_editor.height == 1198);
++        CHECK(writes == 0 && saves == 0);
++        ImGui::DestroyContext();
++        puts("EDITOR PASS");
++        return 0;
++    }
++    resolution_editor.width = 3840;
++    resolution_editor.height = 1200;
++    frame();
++    CHECK(writes == 0);   // edits remain staged
++    if (!strcmp(argv[1], "cancel") || !strcmp(argv[1], "pad_cancel")) {
++        ImGuiKey key = !strcmp(argv[1], "cancel") ? ImGuiKey_Escape : ImGuiKey_GamepadFaceRight;
++        io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
++        io.AddKeyEvent(key, true);
++        frame();
++        io.AddKeyEvent(key, false);
++        frame();
++        CHECK(writes == 0 && saves == 0 && !resolution_modal);
++    } else {
++        locked = !strcmp(argv[1], "locked");
++        frame();
++        io.AddMousePosEvent(apply_rect.GetCenter().x, apply_rect.GetCenter().y);
++        frame();
++        io.AddMouseButtonEvent(0, true);
++        frame();
++        io.AddMouseButtonEvent(0, false);
++        frame();
++        if (locked) CHECK(writes == 0 && saves == 0);
++        else CHECK(writes == 1 && saves == 1 && !strcmp(saved, "3840x1200"));
++    }
++    ImGui::DestroyContext();
++    puts("EDITOR PASS");
++}
+diff --git a/tests/resolution_editor_test.py b/tests/resolution_editor_test.py
+new file mode 100644
+index 0000000..c07e39b
+--- /dev/null
++++ b/tests/resolution_editor_test.py
+@@ -0,0 +1,59 @@
++"""Actual custom-resolution popup with real headless ImGui; no GPU or game files."""
++import os
++from pathlib import Path
++import shutil
++import subprocess
++import tempfile
++import unittest
++
++ROOT = Path(__file__).resolve().parents[1]
++
++
++class ResolutionEditorTest(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        default = 'C:/msys64/ucrt64/bin/clang.exe' if os.name == 'nt' else 'clang'
++        cc = shutil.which(os.environ.get('CC', default))
++        include = Path(cc).parent.parent / 'include' if cc else Path('/usr/include')
++        vma_paths = ([Path(os.environ['VMA_INCLUDE_DIR'])] if os.environ.get('VMA_INCLUDE_DIR') else []) + \
++                    [include / 'vma', include, Path('/usr/include')]
++        vma = next((p for p in vma_paths if (p / 'vk_mem_alloc.h').is_file()), None)
++        vk_paths = ([Path(os.environ['VULKAN_INCLUDE_DIR'])] if os.environ.get('VULKAN_INCLUDE_DIR') else []) + \
++                   [include, Path('/usr/include')]
++        vulkan = next((p for p in vk_paths if (p / 'vulkan/vulkan.h').is_file()), None)
++        if not cc or not vma or not vulkan:
++            if os.environ.get('XC2_TEST_REQUIRE_DEPS') == '1':
++                raise AssertionError('Clang and Vulkan/VMA headers required')
++            raise unittest.SkipTest('Clang and Vulkan/VMA headers required')
++        cls.tmp = tempfile.TemporaryDirectory()
++        cls.addClassCleanup(cls.tmp.cleanup)
++        cls.exe = Path(cls.tmp.name) / ('editor.exe' if os.name == 'nt' else 'editor')
++        cls.env = dict(os.environ)
++        if os.name == 'nt':
++            cls.env['PATH'] = str(Path(cc).parent) + os.pathsep + cls.env.get('PATH', '')
++        imgui = ROOT / 'runtime/third_party/imgui'
++        cmd = [cc, '-std=c++17', '-O0', '-fno-exceptions', '-fno-rtti', '-ffunction-sections', '-fdata-sections',
++               '-fno-asynchronous-unwind-tables', '-fno-unwind-tables', '-I', str(ROOT / 'runtime'),
++               '-I', str(imgui), '-I', str(vma), '-I', str(vulkan), str(ROOT / 'tests/resolution_editor_fixture.cpp')]
++        cmd += [str(imgui / n) for n in ('imgui.cpp', 'imgui_draw.cpp', 'imgui_tables.cpp', 'imgui_widgets.cpp')]
++        cmd += ['-Wl,--gc-sections', '-l:libstdc++.a' if os.name == 'nt' else '-lstdc++',
++                '-lm', '-o', str(cls.exe)]
++        if os.name == 'nt':
++            cmd += ['-l:libwinpthread.a']
++        built = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
++        if built.returncode:
++            raise AssertionError(built.stdout + built.stderr)
++
++    def test_staging_apply_cancel_and_environment_lock(self):
++        for mode in ('apply', 'cancel', 'pad_cancel', 'locked', 'pad_adjust', 'key_adjust'):
++            with self.subTest(mode=mode):
++                try:
++                    run = subprocess.run([str(self.exe), mode], env=self.env, capture_output=True, text=True, timeout=10)
++                except subprocess.TimeoutExpired as error:
++                    self.fail(f'{mode} timed out: {error.stderr!r}')
++                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
++                self.assertIn('EDITOR PASS', run.stdout)
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tools/data/expected-xc2-jp-1.0.0.json b/tools/data/expected-xc2-jp-1.0.0.json
+index 7ef31f0..406b3a1 100644
+--- a/tools/data/expected-xc2-jp-1.0.0.json
++++ b/tools/data/expected-xc2-jp-1.0.0.json
+@@ -1,14 +1,14 @@
+-{
+-  "_comment": "Xenoblade 2 JP base game 1.0.0 (0100F3400332C000), ExeFS of the base Program NCA. The installer checks the player's base file against these before it builds from the 3.0.0 update.",
+-  "title_id": "0100F3400332C000",
+-  "base_title_id": "0100F3400332C000",
+-  "version": 0,
+-  "display_version": "1.0.0",
+-  "exefs_sha256": {
+-    "main": "4b403b3009b6f049e0d69eced7b1d99c71e6a4e65292616cdc381ab1a70c028d",
+-    "main.npdm": "5f434e4da9ef9e87b06c3d1f18090c76fc522b38897df271f678f331522e9a6b",
+-    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
+-    "sdk": "bbe0ce6e6803d2793165733f1667ebc6eb204ca7d54adb2c8030e4542d22a52c",
+-    "subsdk0": "6d5a18e3bdd5a8e1fedd70b9213d3269425c3c8254055d423aecd98179107da4"
+-  }
++{
++  "_comment": "Xenoblade 2 JP base game 1.0.0 (0100F3400332C000), ExeFS of the base Program NCA. The installer checks the player's base file against these before it builds from the 3.0.0 update.",
++  "title_id": "0100F3400332C000",
++  "base_title_id": "0100F3400332C000",
++  "version": 0,
++  "display_version": "1.0.0",
++  "exefs_sha256": {
++    "main": "4b403b3009b6f049e0d69eced7b1d99c71e6a4e65292616cdc381ab1a70c028d",
++    "main.npdm": "5f434e4da9ef9e87b06c3d1f18090c76fc522b38897df271f678f331522e9a6b",
++    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
++    "sdk": "bbe0ce6e6803d2793165733f1667ebc6eb204ca7d54adb2c8030e4542d22a52c",
++    "subsdk0": "6d5a18e3bdd5a8e1fedd70b9213d3269425c3c8254055d423aecd98179107da4"
++  }
+ }
+\ No newline at end of file
+diff --git a/tools/data/expected-xc2-jp-3.0.0.json b/tools/data/expected-xc2-jp-3.0.0.json
+index 92f046c..1210085 100644
+--- a/tools/data/expected-xc2-jp-3.0.0.json
++++ b/tools/data/expected-xc2-jp-3.0.0.json
+@@ -1,19 +1,19 @@
+-{
+-  "_comment": "Xenoblade 2 JP 3.0.0 (base 0100F3400332C000 + update 0100F3400332C800 v983040), ExeFS taken from the update Program NCA. romfs is the BKTR merge of the base and update RomFS: the archive holds bf2.ard/bf2.arh plus stream/, the game's data lives inside bf2.ard. version is the installer's update name (installer/layout.py SUPPORTED); title_version the NSP's.",
+-  "title_id": "0100F3400332C800",
+-  "base_title_id": "0100F3400332C000",
+-  "version": "3.0.0",
+-  "display_version": "3.0.0",
+-  "exefs_sha256": {
+-    "main": "e91c0341ee8af52cc43f0123a08aa250549638473df20da6dac217276f63fd96",
+-    "main.npdm": "f2d09dddbda55f4d21d6fb08ce640cf53995d818b3f65019d2c250637cbf5ab8",
+-    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
+-    "sdk": "bbe0ce6e6803d2793165733f1667ebc6eb204ca7d54adb2c8030e4542d22a52c",
+-    "subsdk0": "6d5a18e3bdd5a8e1fedd70b9213d3269425c3c8254055d423aecd98179107da4"
+-  },
+-  "romfs": {
+-    "size": 14027333364,
+-    "sha256": "d4a66c8301bce786e01cd4f33ff170bc43de141ba62554d01acb71e8f5cba08e"
+-  },
+-  "title_version": 983040
++{
++  "_comment": "Xenoblade 2 JP 3.0.0 (base 0100F3400332C000 + update 0100F3400332C800 v983040), ExeFS taken from the update Program NCA. romfs is the BKTR merge of the base and update RomFS: the archive holds bf2.ard/bf2.arh plus stream/, the game's data lives inside bf2.ard. version is the installer's update name (installer/layout.py SUPPORTED); title_version the NSP's.",
++  "title_id": "0100F3400332C800",
++  "base_title_id": "0100F3400332C000",
++  "version": "3.0.0",
++  "display_version": "3.0.0",
++  "exefs_sha256": {
++    "main": "e91c0341ee8af52cc43f0123a08aa250549638473df20da6dac217276f63fd96",
++    "main.npdm": "f2d09dddbda55f4d21d6fb08ce640cf53995d818b3f65019d2c250637cbf5ab8",
++    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
++    "sdk": "bbe0ce6e6803d2793165733f1667ebc6eb204ca7d54adb2c8030e4542d22a52c",
++    "subsdk0": "6d5a18e3bdd5a8e1fedd70b9213d3269425c3c8254055d423aecd98179107da4"
++  },
++  "romfs": {
++    "size": 14027333364,
++    "sha256": "d4a66c8301bce786e01cd4f33ff170bc43de141ba62554d01acb71e8f5cba08e"
++  },
++  "title_version": 983040
+ }
+\ No newline at end of file

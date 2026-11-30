@@ -1,0 +1,439 @@
+{
+  "date": "2026-11-30",
+  "fork": "ShannoonRuaaa/xc2-recomp",
+  "backup_branch": "codex/unfinished-work-backup-20261130-143625",
+  "latest_upstream": "9a78a46ff2848399e5f30aa4764faaacabd45cf3",
+  "entries": [
+    {
+      "name": "branch-claude--linux-cpu-v2-base1",
+      "patch": "patches/branch-claude--linux-cpu-v2-base1.patch",
+      "base": "65507f3cebbe4f103ac7c6647fb0a5e1a0afca23",
+      "kind": "committed branch snapshot",
+      "sha256": "2c4af94de1cada4d37a2a2ca3eb6740025656fc3866508a20c4d217ecf1b65b0",
+      "original_branch": "claude/linux-cpu-v2-base1",
+      "original_commit": "f57293fbf9bf5c8c94213980aacf780eef1abc17"
+    },
+    {
+      "name": "branch-claude--linux-cpu-v2-old",
+      "patch": "patches/branch-claude--linux-cpu-v2-old.patch",
+      "base": "04323a3550862588ba34b61b5ed6a7b931c86a30",
+      "kind": "committed branch snapshot",
+      "sha256": "1c09de72c0c951db88c553646655b95965404371a635e28cdbee478c79f8dd9e",
+      "original_branch": "claude/linux-cpu-v2-old",
+      "original_commit": "614339741f0c84638d49c7b5e261878fc4599deb"
+    },
+    {
+      "name": "branch-claude--linux-cpu-v2-test",
+      "patch": "patches/branch-claude--linux-cpu-v2-test.patch",
+      "base": "65507f3cebbe4f103ac7c6647fb0a5e1a0afca23",
+      "kind": "committed branch snapshot",
+      "sha256": "40bcec6412006bfc1919b2396f376d52799edc458cbf7b9d1f037b134d710aae",
+      "original_branch": "claude/linux-cpu-v2-test",
+      "original_commit": "757dbda2ad8928ddde4718c93584c77dfad92271"
+    },
+    {
+      "name": "branch-codex--native-windows-compatibility",
+      "patch": "patches/branch-codex--native-windows-compatibility.patch",
+      "base": "0a54e676e136c8f46ed0dbe542b4d772c8d74032",
+      "kind": "committed branch snapshot",
+      "sha256": "73f4f5f4c6c7de68b184de595bff5f3463395003b43503fcf38868bf8e64f8ce",
+      "original_branch": "codex/native-windows-compatibility",
+      "original_commit": "2c89daa354a9b9261b36ef2273a24bf59bfc60b8"
+    },
+    {
+      "name": "branch-codex--shadow-texture-fallback",
+      "patch": "patches/branch-codex--shadow-texture-fallback.patch",
+      "base": "30d199c3f1d719cdab5385b02b08fcb992d234a2",
+      "kind": "committed branch snapshot",
+      "sha256": "989ed44132e323f79280963850841172cc849e4d081cba434093df82939c11d5",
+      "original_branch": "codex/shadow-texture-fallback",
+      "original_commit": "24ce812f548717ca61ecd39d0183fd7ddf42b978"
+    },
+    {
+      "name": "branch-codex--split-baseline-build",
+      "patch": "patches/branch-codex--split-baseline-build.patch",
+      "base": "30d199c3f1d719cdab5385b02b08fcb992d234a2",
+      "kind": "committed branch snapshot",
+      "sha256": "e17d2bf33455fa593ad307ddb3941085c14a1821a53a9662c9ddfb6e6df7f3ee",
+      "original_branch": "codex/split-baseline-build",
+      "original_commit": "4da278b0699ea3847a4ca6b003a98f750e901f1c"
+    },
+    {
+      "name": "branch-codex--split-compatibility-evidence",
+      "patch": "patches/branch-codex--split-compatibility-evidence.patch",
+      "base": "30d199c3f1d719cdab5385b02b08fcb992d234a2",
+      "kind": "committed branch snapshot",
+      "sha256": "a11d60928db6d128a79f4c14f8eb3bf5bfc7a832996ecb00274fe36cd0ff6f8a",
+      "original_branch": "codex/split-compatibility-evidence",
+      "original_commit": "c4e2eca0c2e85217bdd0fd9d0cd069039b39b3fb"
+    },
+    {
+      "name": "branch-codex--split-integration-check",
+      "patch": "patches/branch-codex--split-integration-check.patch",
+      "base": "a407c017a825302c99407e97fcd1122a98cb1cc9",
+      "kind": "committed branch snapshot",
+      "sha256": "38a8426936ef4a65e093819d4c717650ff35eddddaf96badcdc544021953b88d",
+      "original_branch": "codex/split-integration-check",
+      "original_commit": "59142892881928ba990282c01b1fd76aaec762f8"
+    },
+    {
+      "name": "branch-codex--split-vulkan-dispatch",
+      "patch": "patches/branch-codex--split-vulkan-dispatch.patch",
+      "base": "a9cc30722823e2ed0d4a315cbcc166e9e636ab23",
+      "kind": "committed branch snapshot",
+      "sha256": "e0b690953070c83dcd7fdb2cb6894c49a94437c3d2c22c62396d69c0d1e184fd",
+      "original_branch": "codex/split-vulkan-dispatch",
+      "original_commit": "66b38a1f28d49eaf476dba6ec4031cf33cdb92aa"
+    },
+    {
+      "name": "branch-codex--xc2-vulkan12-path",
+      "patch": "patches/branch-codex--xc2-vulkan12-path.patch",
+      "base": "b1ba35a5fd0165038073ca7fefa175223a3e1975",
+      "kind": "committed branch snapshot",
+      "sha256": "3d18c1f1aa67a6558824d880888ac61e6e10ade73e629621acedbc3d2c529db9",
+      "original_branch": "codex/xc2-vulkan12-path",
+      "original_commit": "8d0956d5c0c94b0fe4ccbd22370cd7b8d81e16e6"
+    },
+    {
+      "name": "branch-pc-compat",
+      "patch": "patches/branch-pc-compat.patch",
+      "base": "0a54e676e136c8f46ed0dbe542b4d772c8d74032",
+      "kind": "committed branch snapshot",
+      "sha256": "7612f6815c89a8a334d3aed9d31c52e5148581139531c6cbaf9967c5730bff95",
+      "original_branch": "pc-compat",
+      "original_commit": "6b868e9e1fd9e8d9b48d3578cab12f5dad8b6f5a"
+    },
+    {
+      "name": "detached-xc2-aa-sharpen-integration",
+      "patch": "patches/detached-xc2-aa-sharpen-integration.patch",
+      "base": "a9cc30722823e2ed0d4a315cbcc166e9e636ab23",
+      "kind": "detached integration snapshot",
+      "sha256": "5c2477e44dc9f09ba5c2df9134e67bdea40d83c7532224d8c71eb717ef5fdd08",
+      "original_commit": "83f03e976040b828fad59e384c799c199265e378"
+    },
+    {
+      "name": "uncommitted-xc2-playstation-prompts",
+      "patch": "patches/uncommitted-xc2-playstation-prompts.patch",
+      "base": "30d199c3f1d719cdab5385b02b08fcb992d234a2",
+      "kind": "uncommitted worktree snapshot",
+      "sha256": "7b277f8859beebd1d2d471f1a892b32dc45360ca0732948aab568405717cbb95"
+    },
+    {
+      "name": "detached-xc2-portable-integration",
+      "patch": "patches/detached-xc2-portable-integration.patch",
+      "base": "a9cc30722823e2ed0d4a315cbcc166e9e636ab23",
+      "kind": "detached integration snapshot",
+      "sha256": "6b3cb57f17226c864f87a3378dd6396110ee8402116ecae2377041cc2a4a49e9",
+      "original_commit": "1ce36382b9d1c0f4ce6e2dcebf2847dc779947f7"
+    },
+    {
+      "name": "preserved-packaging-edits",
+      "patch": "patches/preserved-packaging-edits.patch",
+      "base": "6b868e9e1fd9e8d9b48d3578cab12f5dad8b6f5a",
+      "kind": "stashed packaging snapshot",
+      "sha256": "38678b7c33d29da11571dc8d8d60ebff5cf479589b69582af25073245d35aab8",
+      "original_stash": "0292c80e93ee6d67ff88bab07e754a7ebee0b5e2"
+    },
+    {
+      "name": "source-quest4-build",
+      "patch": "patches/source-quest4-build.patch",
+      "base": "30d199c3f1d719cdab5385b02b08fcb992d234a2",
+      "kind": "isolated source snapshot",
+      "sha256": "b86a057e8c1d61463cf7ad38ab7ae6c687ee633a909b8d96f36d245a0fa4a6d2",
+      "changed_files": [
+        ".github/workflows/python-tests.yml",
+        "tests/build_game_translator_test.py",
+        "tools/build_game.py",
+        "tools/build_xcx.ps1",
+        "tools/data/expected-xc2-jp-1.0.0.json",
+        "tools/data/expected-xc2-jp-3.0.0.json"
+      ],
+      "applicability_checked": true
+    },
+    {
+      "name": "source-quest4-portable",
+      "patch": "patches/source-quest4-portable.patch",
+      "base": "30d199c3f1d719cdab5385b02b08fcb992d234a2",
+      "kind": "isolated source snapshot",
+      "sha256": "184eaae4e88702481f1a06e45053d61c93cb675e3545921eaf328dae60ebe6e5",
+      "changed_files": [
+        "installer/steps.py",
+        "tests/installer_test.py",
+        "tools/build_xcx.ps1",
+        "tools/data/expected-xc2-jp-1.0.0.json",
+        "tools/data/expected-xc2-jp-3.0.0.json"
+      ],
+      "applicability_checked": true
+    },
+    {
+      "name": "source-quest4-shadow",
+      "patch": "patches/source-quest4-shadow.patch",
+      "base": "30d199c3f1d719cdab5385b02b08fcb992d234a2",
+      "kind": "isolated source snapshot",
+      "sha256": "a028d1fd2f7f4c37c6afe051f318943d9582d9bdfabe8fa13e7c0da07d864491",
+      "changed_files": [
+        ".github/workflows/shadow-capture-tests.yml",
+        "runtime/vk_memory.c",
+        "tests/shadow_writeback_fixture.c",
+        "tests/shadow_writeback_test.py",
+        "tools/build_xcx.ps1",
+        "tools/data/expected-xc2-jp-1.0.0.json",
+        "tools/data/expected-xc2-jp-3.0.0.json"
+      ],
+      "applicability_checked": true
+    },
+    {
+      "name": "source-xc2-archiver",
+      "patch": "patches/source-xc2-archiver.patch",
+      "base": "30d199c3f1d719cdab5385b02b08fcb992d234a2",
+      "kind": "isolated source snapshot",
+      "sha256": "ac82c2a78f22d12df27140ba8fe44472359bb08037a13d4fc923de49d2308984",
+      "changed_files": [
+        ".github/workflows/python-tests.yml",
+        "docs/building.md",
+        "tests/runtime_archiver_test.py",
+        "tools/build_game.py",
+        "tools/build_xcx.ps1",
+        "tools/data/expected-xc2-jp-1.0.0.json",
+        "tools/data/expected-xc2-jp-3.0.0.json"
+      ],
+      "applicability_checked": true
+    },
+    {
+      "name": "source-xc2-display-review",
+      "patch": "patches/source-xc2-display-review.patch",
+      "base": "30d199c3f1d719cdab5385b02b08fcb992d234a2",
+      "kind": "isolated source snapshot",
+      "sha256": "6c0ae52d11a5b34a250bf099b9d4cc51d3de41e11b4cba0fa24777ea4f0289f6",
+      "changed_files": [
+        ".github/workflows/custom-resolution-tests.yml",
+        "docs/custom-resolution.md",
+        "runtime/ui/menu.cpp",
+        "runtime/ui/resolution_editor.h",
+        "runtime/ui_text.c",
+        "runtime/ui_text.h",
+        "tests/aspect_layout_fixture.c",
+        "tests/aspect_layout_test.py",
+        "tests/resolution_editor_fixture.cpp",
+        "tests/resolution_editor_test.py",
+        "tools/build_xcx.ps1",
+        "tools/data/expected-xc2-jp-1.0.0.json",
+        "tools/data/expected-xc2-jp-3.0.0.json"
+      ],
+      "applicability_checked": true
+    },
+    {
+      "name": "source-xc2-draw-stats",
+      "patch": "patches/source-xc2-draw-stats.patch",
+      "base": "30d199c3f1d719cdab5385b02b08fcb992d234a2",
+      "kind": "isolated source snapshot",
+      "sha256": "74284c4c43286cdc05492a83509d4a701d2f08670e6fafe47250374aed59fa43",
+      "changed_files": [
+        "docs/building.md",
+        "runtime/gfx.h",
+        "runtime/host.h",
+        "runtime/main.c",
+        "runtime/vk_exec_draw.c",
+        "runtime/vk_exec_probe.c",
+        "tools/build_xcx.ps1",
+        "tools/data/expected-xc2-jp-1.0.0.json",
+        "tools/data/expected-xc2-jp-3.0.0.json"
+      ],
+      "applicability_checked": true
+    },
+    {
+      "name": "source-xc2-memory-integration",
+      "patch": "patches/source-xc2-memory-integration.patch",
+      "base": "30d199c3f1d719cdab5385b02b08fcb992d234a2",
+      "kind": "isolated source snapshot",
+      "sha256": "0ed1972a33f25b77ecd9f623e99052b59a61548d391c587c89ecc95ae7f86d36",
+      "changed_files": [
+        ".github/workflows/lazy-heap-tests.yml",
+        ".github/workflows/python-tests.yml",
+        ".github/workflows/shadow-capture-tests.yml",
+        "THIRD_PARTY_NOTICES.md",
+        "docs/building.md",
+        "docs/lazy-heap.md",
+        "docs/snapshot-memory.md",
+        "docs/variable-refresh.md",
+        "runtime/cfg.c",
+        "runtime/frame_rate.c",
+        "runtime/fs_host.c",
+        "runtime/gfx_present.c",
+        "runtime/host.h",
+        "runtime/ipc.c",
+        "runtime/memory.c",
+        "runtime/platform/linux.c",
+        "runtime/platform/platform.h",
+        "runtime/platform/win32.c",
+        "runtime/replay_rec.c",
+        "runtime/svc.c",
+        "runtime/ui/menu.cpp",
+        "runtime/ui/resolution_editor.h",
+        "runtime/ui_text.c",
+        "runtime/ui_text.h",
+        "runtime/vk_memory.c",
+        "tests/aspect_layout_fixture.c",
+        "tests/aspect_layout_test.py",
+        "tests/build_game_memory_test.py",
+        "tests/frame_limit_fixture.c",
+        "tests/frame_limit_test.py",
+        "tests/lazy_heap_fixture.c",
+        "tests/lazy_heap_recorder_fixture.c",
+        "tests/lazy_heap_test.py",
+        "tests/resolution_editor_fixture.cpp",
+        "tests/resolution_editor_test.py",
+        "tests/shadow_writeback_fixture.c",
+        "tests/shadow_writeback_test.py",
+        "tests/snapshot_cache_fixture.c",
+        "tests/snapshot_cache_test.py",
+        "tools/build_game.py",
+        "tools/build_xcx.ps1",
+        "tools/data/expected-xc2-jp-1.0.0.json",
+        "tools/data/expected-xc2-jp-3.0.0.json"
+      ],
+      "applicability_checked": true
+    },
+    {
+      "name": "source-xc2-memory-jobs",
+      "patch": "patches/source-xc2-memory-jobs.patch",
+      "base": "30d199c3f1d719cdab5385b02b08fcb992d234a2",
+      "kind": "isolated source snapshot",
+      "sha256": "51fca7d4cb1e828bd0c1707fa7f989dd312ac551f44fa1700b9d0c2435d670f4",
+      "changed_files": [
+        ".github/workflows/python-tests.yml",
+        "docs/building.md",
+        "tests/build_game_memory_test.py",
+        "tools/build_game.py",
+        "tools/build_xcx.ps1",
+        "tools/data/expected-xc2-jp-1.0.0.json",
+        "tools/data/expected-xc2-jp-3.0.0.json"
+      ],
+      "applicability_checked": true
+    },
+    {
+      "name": "source-xc2-present-modes",
+      "patch": "patches/source-xc2-present-modes.patch",
+      "base": "30d199c3f1d719cdab5385b02b08fcb992d234a2",
+      "kind": "isolated source snapshot",
+      "sha256": "5217c2668371af6677e6c67185e292d273d2e6f6baf772c702e0c2b662a2c7d8",
+      "changed_files": [
+        ".github/workflows/present-mode-tests.yml",
+        "runtime/gfx_present.c",
+        "tests/present_modes_fixture.c",
+        "tests/present_modes_test.py",
+        "tools/build_xcx.ps1",
+        "tools/data/expected-xc2-jp-1.0.0.json",
+        "tools/data/expected-xc2-jp-3.0.0.json"
+      ],
+      "applicability_checked": true
+    },
+    {
+      "name": "source-xc2-shader-stats",
+      "patch": "patches/source-xc2-shader-stats.patch",
+      "base": "30d199c3f1d719cdab5385b02b08fcb992d234a2",
+      "kind": "isolated source snapshot",
+      "sha256": "063f65c6cff3d2a98a8ec28495b614066397d0d3a470464b10e88c1dd30add8f",
+      "changed_files": [
+        ".github/workflows/python-tests.yml",
+        "runtime/gfx_null.c",
+        "runtime/gfx_shader.c",
+        "tests/gfx_stats_test.py",
+        "tools/build_xcx.ps1",
+        "tools/data/expected-xc2-jp-1.0.0.json",
+        "tools/data/expected-xc2-jp-3.0.0.json"
+      ],
+      "applicability_checked": true
+    },
+    {
+      "name": "source-xc2-snapshot-cache",
+      "patch": "patches/source-xc2-snapshot-cache.patch",
+      "base": "30d199c3f1d719cdab5385b02b08fcb992d234a2",
+      "kind": "isolated source snapshot",
+      "sha256": "0eb370a6c9cca48156fe90ede14c5ea092a4bf08b8d358748d7fda6b0f00b1e7",
+      "changed_files": [
+        ".github/workflows/shadow-capture-tests.yml",
+        "docs/snapshot-memory.md",
+        "runtime/vk_memory.c",
+        "tests/snapshot_cache_fixture.c",
+        "tests/snapshot_cache_test.py",
+        "tools/build_xcx.ps1",
+        "tools/data/expected-xc2-jp-1.0.0.json",
+        "tools/data/expected-xc2-jp-3.0.0.json"
+      ],
+      "applicability_checked": true
+    },
+    {
+      "name": "source-xc2-totk-memory",
+      "patch": "patches/source-xc2-totk-memory.patch",
+      "base": "30d199c3f1d719cdab5385b02b08fcb992d234a2",
+      "kind": "isolated source snapshot",
+      "sha256": "b704713b14c8fa96ba9980cdc181f713974fe54947bbbd059605b1b2b7f3dbeb",
+      "changed_files": [
+        ".github/workflows/lazy-heap-tests.yml",
+        "THIRD_PARTY_NOTICES.md",
+        "docs/lazy-heap.md",
+        "runtime/cfg.c",
+        "runtime/fs_host.c",
+        "runtime/host.h",
+        "runtime/ipc.c",
+        "runtime/memory.c",
+        "runtime/platform/linux.c",
+        "runtime/platform/platform.h",
+        "runtime/platform/win32.c",
+        "runtime/replay_rec.c",
+        "runtime/svc.c",
+        "tests/lazy_heap_fixture.c",
+        "tests/lazy_heap_recorder_fixture.c",
+        "tests/lazy_heap_test.py",
+        "tools/build_xcx.ps1",
+        "tools/data/expected-xc2-jp-1.0.0.json",
+        "tools/data/expected-xc2-jp-3.0.0.json"
+      ],
+      "applicability_checked": true
+    },
+    {
+      "name": "source-xc2-vrr-pacing",
+      "patch": "patches/source-xc2-vrr-pacing.patch",
+      "base": "30d199c3f1d719cdab5385b02b08fcb992d234a2",
+      "kind": "isolated source snapshot",
+      "sha256": "f184488dcda5f55f61a7044bb6519c6c4a6c6dd3db0d6118c9a7057da53b3dd0",
+      "changed_files": [
+        ".github/workflows/python-tests.yml",
+        "docs/variable-refresh.md",
+        "runtime/cfg.c",
+        "runtime/frame_rate.c",
+        "runtime/ui/menu.cpp",
+        "runtime/ui_text.c",
+        "runtime/ui_text.h",
+        "tests/frame_limit_fixture.c",
+        "tests/frame_limit_test.py",
+        "tools/build_xcx.ps1",
+        "tools/data/expected-xc2-jp-1.0.0.json",
+        "tools/data/expected-xc2-jp-3.0.0.json"
+      ],
+      "applicability_checked": true
+    },
+    {
+      "name": "review-xc2-archiver",
+      "patch": "patches/review-xc2-archiver.patch",
+      "base": "30d199c3f1d719cdab5385b02b08fcb992d234a2",
+      "kind": "staged focused review candidate",
+      "sha256": "432571aeae0c3e024614e9c9265dfe9977e09992491fcb747faf55b5f7e5b421"
+    },
+    {
+      "name": "review-xc2-draw-stats",
+      "patch": "patches/review-xc2-draw-stats.patch",
+      "base": "30d199c3f1d719cdab5385b02b08fcb992d234a2",
+      "kind": "staged focused review candidate",
+      "sha256": "82488334b6837553ea574f26cdf1b72a7a8091d66fd504b827067295517a3145"
+    },
+    {
+      "name": "review-xc2-shader-stats",
+      "patch": "patches/review-xc2-shader-stats.patch",
+      "base": "30d199c3f1d719cdab5385b02b08fcb992d234a2",
+      "kind": "staged focused review candidate",
+      "sha256": "122d3d8e388a59f491eeda7233060354de1622fd7f44d434a1fb26914336e66d"
+    }
+  ]
+}

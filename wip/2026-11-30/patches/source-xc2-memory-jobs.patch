@@ -1,0 +1,289 @@
+diff --git a/.github/workflows/python-tests.yml b/.github/workflows/python-tests.yml
+index 09bf939..8260ae4 100644
+--- a/.github/workflows/python-tests.yml
++++ b/.github/workflows/python-tests.yml
+@@ -51,7 +51,7 @@ jobs:
+       - name: Run the tests
+         run: |
+           failed=
+-          for t in build_game_metadata exefs_patches installer lift_cache mod_code package_build prompts_text regions selfupdate; do
++          for t in build_game_metadata build_game_memory exefs_patches installer lift_cache mod_code package_build prompts_text regions selfupdate; do
+             echo "== tests/${t}_test.py"
+             python "tests/${t}_test.py" || failed="$failed $t"
+           done
+diff --git a/docs/building.md b/docs/building.md
+index 18135e8..69e6a48 100644
+--- a/docs/building.md
++++ b/docs/building.md
+@@ -6,6 +6,13 @@ Windows 10 or later, an x86-64 CPU with AVX2, and a GPU with Vulkan 1.3 and `VK_
+ Players who only want to play can use the [installer](installer.md) instead: it builds the game on their machine
+ without this toolchain.
+ 
++The build chooses compiler concurrency from CPU count and the smaller of 50 GiB, 80% of installed RAM and
++80% of memory currently available. On Windows, available memory includes remaining system commit, so a small
++page file or other busy apps can reduce the automatic count. Linux uses `MemAvailable`, falling back to available
++physical pages. `--jobs N` overrides this estimate. The estimate is taken once at build start; it does not reserve
++memory or guarantee that one compiler fits on an exhausted machine. If availability cannot be queried, the build
++uses total RAM; if total RAM is unknown, it runs one compiler. Container-specific memory quotas are not queried.
++
+ ## Toolchain
+ 
+ Versions are the ones the build was verified with; newer patch releases are fine.
+diff --git a/tests/build_game_memory_test.py b/tests/build_game_memory_test.py
+new file mode 100644
+index 0000000..c7082f0
+--- /dev/null
++++ b/tests/build_game_memory_test.py
+@@ -0,0 +1,85 @@
++"""Keep automatic build concurrency within current machine headroom, without compiling game code."""
++import ctypes
++from pathlib import Path
++import sys
++import unittest
++from unittest.mock import patch
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
++import build_game as build
++
++
++class BuildMemoryTest(unittest.TestCase):
++    def jobs(self, total, available, cpus=64):
++        with patch.object(build, 'host_memory', return_value=(total, available)), \
++                patch.object(build.os, 'cpu_count', return_value=cpus):
++            return build.compile_jobs()
++
++    def test_installed_sizes_keep_the_existing_total_ram_cap(self):
++        for gib, expected in ((8, 8), (16, 17), (32, 34)):
++            with self.subTest(gib=gib):
++                self.assertEqual(self.jobs(gib * build.GiB, gib * build.GiB), expected)
++
++    def test_busy_machine_uses_current_headroom(self):
++        self.assertEqual(self.jobs(16 * build.GiB, 2 * build.GiB, cpus=16), 2)
++        self.assertEqual(self.jobs(32 * build.GiB, 1 * build.GiB), 1)
++
++    def test_cpu_and_maximum_budget_caps(self):
++        self.assertEqual(self.jobs(32 * build.GiB, 32 * build.GiB, cpus=4), 4)
++        self.assertEqual(self.jobs(256 * build.GiB, 256 * build.GiB, cpus=128), 66)
++        self.assertEqual(self.jobs(8 * build.GiB, 8 * build.GiB, cpus=None), 1)
++
++    def test_known_zero_and_unknown_availability_are_different(self):
++        self.assertEqual(self.jobs(16 * build.GiB, 0), 1)
++        self.assertEqual(self.jobs(16 * build.GiB, None), 17)
++        self.assertEqual(self.jobs(0, None), 1)
++
++    def test_manual_jobs_do_not_query_memory(self):
++        with patch.object(build, 'host_memory', side_effect=AssertionError('query not needed')):
++            self.assertEqual(build.compile_jobs(12), 12)
++
++    def test_windows_uses_smaller_physical_or_commit_headroom(self):
++        def status(pointer):
++            data = pointer._obj
++            self.assertEqual(data.dwLength, ctypes.sizeof(data))
++            data.total, data.avail, data.apf = 16 * build.GiB, 8 * build.GiB, build.GiB
++            return 1
++
++        with patch.object(build, 'WIN', True), patch.object(build.ctypes, 'windll', create=True) as dll:
++            dll.kernel32.GlobalMemoryStatusEx.side_effect = status
++            self.assertEqual(build.host_memory(), (16 * build.GiB, build.GiB))
++
++    def test_windows_failed_query_is_unknown(self):
++        with patch.object(build, 'WIN', True), patch.object(build.ctypes, 'windll', create=True) as dll:
++            dll.kernel32.GlobalMemoryStatusEx.return_value = 0
++            self.assertEqual(build.host_memory(), (0, None))
++
++    def test_linux_available_includes_reclaimable_cache(self):
++        def sysconf(name):
++            return {'SC_PAGE_SIZE': 4096, 'SC_PHYS_PAGES': 4 << 20}[name]
++
++        with patch.object(build, 'WIN', False), patch.object(build.os, 'sysconf', side_effect=sysconf, create=True), \
++                patch.object(build.Path, 'read_text', return_value='MemFree: 100 kB\nMemAvailable: 2097152 kB\n'):
++            self.assertEqual(build.host_memory(), (16 * build.GiB, 2 * build.GiB))
++
++    def test_linux_older_or_unreadable_meminfo_falls_back(self):
++        def sysconf(name):
++            return {'SC_PAGE_SIZE': 4096, 'SC_PHYS_PAGES': 2 << 20, 'SC_AVPHYS_PAGES': 1 << 18}[name]
++
++        for content in ('MemFree: 100 kB\n', 'MemAvailable: invalid kB\n'):
++            with self.subTest(content=content), patch.object(build, 'WIN', False), \
++                    patch.object(build.os, 'sysconf', side_effect=sysconf, create=True), \
++                    patch.object(build.Path, 'read_text', return_value=content):
++                self.assertEqual(build.host_memory(), (8 * build.GiB, build.GiB))
++        with patch.object(build, 'WIN', False), patch.object(build.os, 'sysconf', side_effect=sysconf, create=True), \
++                patch.object(build.Path, 'read_text', side_effect=OSError('unavailable')):
++            self.assertEqual(build.host_memory(), (8 * build.GiB, build.GiB))
++
++    def test_linux_unknown_queries_fall_back_conservatively(self):
++        with patch.object(build, 'WIN', False), \
++                patch.object(build.os, 'sysconf', side_effect=ValueError('unsupported'), create=True):
++            self.assertEqual(build.host_memory(), (0, None))
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tools/build_game.py b/tools/build_game.py
+index a27cb0b..62431f0 100644
+--- a/tools/build_game.py
++++ b/tools/build_game.py
+@@ -43,8 +43,9 @@ after the build the new objects are added and entries no longer used are deleted
+ folder's build-cache/objects, so an update with another release, whose temp folder and Ninja state are new, compiles
+ only what changed.
+ 
+-Compile jobs share a memory budget (MEM_BUDGET, default the smaller of 50 GiB and 80% of RAM) at JOB_MEM per job, so a
+-big machine does not run out of memory on the largest chunks. Each phase reports its wall time and the peak memory
++Compile jobs share a memory budget (MEM_BUDGET, capped by 50 GiB, 80% of total RAM and 80% of currently available
++memory) at JOB_MEM per job. Windows availability includes remaining system commit. This leaves room for other apps
++on a busy machine; an explicit --jobs overrides the automatic count. Each phase reports its wall time and the peak memory
+ of its processes (Windows job object accounting: committed private bytes).
+ 
+ --ninja PATH names the Ninja to run; without MSYS2 the bin/ninja.exe of the release folder (tools/make_release.py) is used.
+@@ -1091,17 +1092,59 @@ def run_measured(cmd, env):
+     return code, dt, info.PeakProcessMemoryUsed, info.PeakJobMemoryUsed
+ 
+ 
+-def total_ram():
++def host_memory():
++    """Total and currently available bytes; availability is None when the OS cannot report it.
++
++    Windows can run out of commit while RAM remains free, so use the smaller headroom. Linux MemAvailable includes
++    reclaimable cache; older kernels fall back to available physical pages. These are snapshots, not reservations.
++    """
+     if not WIN:
+-        return os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES')
++        try:
++            page = os.sysconf('SC_PAGE_SIZE')
++            total = page * os.sysconf('SC_PHYS_PAGES')
++        except (AttributeError, OSError, ValueError):
++            return 0, None
++        try:
++            for line in Path('/proc/meminfo').read_text(encoding='ascii').splitlines():
++                name, _, value = line.partition(':')
++                if name == 'MemAvailable':
++                    fields = value.split()
++                    if len(fields) == 2 and fields[1] == 'kB' and int(fields[0]) >= 0:
++                        return total, int(fields[0]) * 1024
++        except (OSError, ValueError):
++            pass
++        try:
++            pages = os.sysconf('SC_AVPHYS_PAGES')
++            return total, page * pages if pages >= 0 else None
++        except (AttributeError, OSError, ValueError):
++            return total, None
+ 
+     class MemStatus(ctypes.Structure):
+         _fields_ = [('dwLength', wt.DWORD), ('dwMemoryLoad', wt.DWORD)] + \
+                    [(n, ctypes.c_ulonglong) for n in ('total', 'avail', 'tpf', 'apf', 'tv', 'av', 'aev')]
+     s = MemStatus()
+     s.dwLength = ctypes.sizeof(s)
+-    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(s))
+-    return s.total
++    try:
++        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(s)):
++            return s.total, min(s.avail, s.apf)
++    except (AttributeError, OSError):
++        pass
++    return 0, None
++
++
++def compile_jobs(requested=None):
++    """Size automatic compiler concurrency from the memory left for this build, not just installed RAM.
++
++    The availability cap follows TotK Recomp tools/build_game.py compile_budget (PR #1363). Keep at least one
++    compiler when memory is scarce or cannot be queried. An explicit positive --jobs remains the user's override.
++    """
++    if requested:
++        return requested
++    total, available = host_memory()
++    budget = min(MEM_BUDGET, max(0, total) * 4 // 5)
++    if available is not None:
++        budget = min(budget, max(0, available) * 4 // 5)
++    return max(1, min(os.cpu_count() or 1, budget // JOB_MEM))
+ 
+ 
+ def pe_sections(path):
+@@ -1260,9 +1303,7 @@ def main():
+             sys.exit(f'{tool} not found: install ' + ('MSYS2 UCRT64 clang, lld and ninja' if WIN else 'clang, lld and ninja')
+                      + ' (docs/building.md)')
+     use_cpu(args.cpu)
+-    cpus = os.cpu_count() or 1
+-    budget = min(MEM_BUDGET, int(total_ram() * 0.8))
+-    jobs = args.jobs or max(1, min(cpus, budget // JOB_MEM))
++    jobs = compile_jobs(args.jobs)
+     if not args.no_lto:
+         use_lto(jobs)
+     if args.pgo_generate and args.runtime_lib:
+diff --git a/tools/data/expected-xc2-jp-1.0.0.json b/tools/data/expected-xc2-jp-1.0.0.json
+index 7ef31f0..406b3a1 100644
+--- a/tools/data/expected-xc2-jp-1.0.0.json
++++ b/tools/data/expected-xc2-jp-1.0.0.json
+@@ -1,14 +1,14 @@
+-{
+-  "_comment": "Xenoblade 2 JP base game 1.0.0 (0100F3400332C000), ExeFS of the base Program NCA. The installer checks the player's base file against these before it builds from the 3.0.0 update.",
+-  "title_id": "0100F3400332C000",
+-  "base_title_id": "0100F3400332C000",
+-  "version": 0,
+-  "display_version": "1.0.0",
+-  "exefs_sha256": {
+-    "main": "4b403b3009b6f049e0d69eced7b1d99c71e6a4e65292616cdc381ab1a70c028d",
+-    "main.npdm": "5f434e4da9ef9e87b06c3d1f18090c76fc522b38897df271f678f331522e9a6b",
+-    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
+-    "sdk": "bbe0ce6e6803d2793165733f1667ebc6eb204ca7d54adb2c8030e4542d22a52c",
+-    "subsdk0": "6d5a18e3bdd5a8e1fedd70b9213d3269425c3c8254055d423aecd98179107da4"
+-  }
++{
++  "_comment": "Xenoblade 2 JP base game 1.0.0 (0100F3400332C000), ExeFS of the base Program NCA. The installer checks the player's base file against these before it builds from the 3.0.0 update.",
++  "title_id": "0100F3400332C000",
++  "base_title_id": "0100F3400332C000",
++  "version": 0,
++  "display_version": "1.0.0",
++  "exefs_sha256": {
++    "main": "4b403b3009b6f049e0d69eced7b1d99c71e6a4e65292616cdc381ab1a70c028d",
++    "main.npdm": "5f434e4da9ef9e87b06c3d1f18090c76fc522b38897df271f678f331522e9a6b",
++    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
++    "sdk": "bbe0ce6e6803d2793165733f1667ebc6eb204ca7d54adb2c8030e4542d22a52c",
++    "subsdk0": "6d5a18e3bdd5a8e1fedd70b9213d3269425c3c8254055d423aecd98179107da4"
++  }
+ }
+\ No newline at end of file
+diff --git a/tools/data/expected-xc2-jp-3.0.0.json b/tools/data/expected-xc2-jp-3.0.0.json
+index 92f046c..1210085 100644
+--- a/tools/data/expected-xc2-jp-3.0.0.json
++++ b/tools/data/expected-xc2-jp-3.0.0.json
+@@ -1,19 +1,19 @@
+-{
+-  "_comment": "Xenoblade 2 JP 3.0.0 (base 0100F3400332C000 + update 0100F3400332C800 v983040), ExeFS taken from the update Program NCA. romfs is the BKTR merge of the base and update RomFS: the archive holds bf2.ard/bf2.arh plus stream/, the game's data lives inside bf2.ard. version is the installer's update name (installer/layout.py SUPPORTED); title_version the NSP's.",
+-  "title_id": "0100F3400332C800",
+-  "base_title_id": "0100F3400332C000",
+-  "version": "3.0.0",
+-  "display_version": "3.0.0",
+-  "exefs_sha256": {
+-    "main": "e91c0341ee8af52cc43f0123a08aa250549638473df20da6dac217276f63fd96",
+-    "main.npdm": "f2d09dddbda55f4d21d6fb08ce640cf53995d818b3f65019d2c250637cbf5ab8",
+-    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
+-    "sdk": "bbe0ce6e6803d2793165733f1667ebc6eb204ca7d54adb2c8030e4542d22a52c",
+-    "subsdk0": "6d5a18e3bdd5a8e1fedd70b9213d3269425c3c8254055d423aecd98179107da4"
+-  },
+-  "romfs": {
+-    "size": 14027333364,
+-    "sha256": "d4a66c8301bce786e01cd4f33ff170bc43de141ba62554d01acb71e8f5cba08e"
+-  },
+-  "title_version": 983040
++{
++  "_comment": "Xenoblade 2 JP 3.0.0 (base 0100F3400332C000 + update 0100F3400332C800 v983040), ExeFS taken from the update Program NCA. romfs is the BKTR merge of the base and update RomFS: the archive holds bf2.ard/bf2.arh plus stream/, the game's data lives inside bf2.ard. version is the installer's update name (installer/layout.py SUPPORTED); title_version the NSP's.",
++  "title_id": "0100F3400332C800",
++  "base_title_id": "0100F3400332C000",
++  "version": "3.0.0",
++  "display_version": "3.0.0",
++  "exefs_sha256": {
++    "main": "e91c0341ee8af52cc43f0123a08aa250549638473df20da6dac217276f63fd96",
++    "main.npdm": "f2d09dddbda55f4d21d6fb08ce640cf53995d818b3f65019d2c250637cbf5ab8",
++    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
++    "sdk": "bbe0ce6e6803d2793165733f1667ebc6eb204ca7d54adb2c8030e4542d22a52c",
++    "subsdk0": "6d5a18e3bdd5a8e1fedd70b9213d3269425c3c8254055d423aecd98179107da4"
++  },
++  "romfs": {
++    "size": 14027333364,
++    "sha256": "d4a66c8301bce786e01cd4f33ff170bc43de141ba62554d01acb71e8f5cba08e"
++  },
++  "title_version": 983040
+ }
+\ No newline at end of file

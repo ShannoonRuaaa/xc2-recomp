@@ -1,0 +1,837 @@
+diff --git a/.github/workflows/lazy-heap-tests.yml b/.github/workflows/lazy-heap-tests.yml
+new file mode 100644
+index 0000000..54fe755
+--- /dev/null
++++ b/.github/workflows/lazy-heap-tests.yml
+@@ -0,0 +1,27 @@
++name: Windows lazy heap tests
++
++on:
++  push:
++  pull_request:
++
++permissions:
++  contents: read
++
++jobs:
++  windows_heap:
++    runs-on: windows-latest
++    steps:
++      - uses: actions/checkout@v4
++      - uses: msys2/setup-msys2@v2
++        with:
++          msystem: UCRT64
++          update: true
++          install: >-
++            mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-python
++            mingw-w64-ucrt-x86_64-vulkan-headers mingw-w64-ucrt-x86_64-vulkan-memory-allocator
++      - name: Check actual faults, file I/O and process commit without game files
++        shell: msys2 {0}
++        env:
++          CC: clang
++          XC2_TEST_REQUIRE_DEPS: "1"
++        run: python tests/lazy_heap_test.py
+diff --git a/THIRD_PARTY_NOTICES.md b/THIRD_PARTY_NOTICES.md
+index 0695302..33f0465 100644
+--- a/THIRD_PARTY_NOTICES.md
++++ b/THIRD_PARTY_NOTICES.md
+@@ -15,6 +15,7 @@ Code copied or adapted from another project is listed here with its source, the
+ | LAS Recomp lifter, code generator, FP/SIMD lowering, CPU headers and differential tests | https://github.com/peiikai/LASRecomp @ `da35b83a9611d046a9a681aae668d7085954d37f`, Copyright (c) 2026 Peiikai | MIT | `recomp/lifter.py`, `recomp/simd_c.py`, `recomp/nso.py`, `recomp/gen.py`, `recomp/module.py`, `tests/jumptables_check.py`, `runtime/cpu.h`, `runtime/simd.h`, `runtime/simd_fp.h`, `tests/diff/` |
+ | LAS Recomp host runtime: NSO loader, host-function table, guest-space reservation and re-execution, guest thread start | https://github.com/peiikai/LASRecomp @ `da35b83a9611d046a9a681aae668d7085954d37f`, Copyright (c) 2026 Peiikai | MIT | `runtime/loader.c`, `runtime/hostfn.c`, `runtime/memory.c`; `runtime/kernel.c`, `runtime/boot.c`; `runtime/vk_device.c`, `runtime/gfx_window.c`, `runtime/tex_astc.c` (`runtime/nvn/astc.c`; its decode ported to GLSL in `runtime/shaders/astc_decode.comp`, compiled into `runtime/astc_decode_spv.h`, and its tables copied into `runtime/vk_astc.c`), `runtime/vk_formats.c` (format table of `runtime/nvn/vulkan/textures.c`), `runtime/vk_memory.c` (page write generations of `runtime/nvn/vulkan/exec.c`, deferred destruction of `textures.c`), `runtime/vk_texture.c` (image creation, uploads and samplers of `runtime/nvn/vulkan/textures.c`), `runtime/vk_sync.c` (timeline submissions and waits of `runtime/nvn/vulkan/exec.c`), `runtime/vk_pipeline.c` (blend, compare and stencil mappings, vertex format table with its 3-component fallback and pipeline cache file of `runtime/nvn/vulkan/exec.c` and `device.c`), `runtime/vk_exec.c` (pass begin and end, scissor clip and attachment clears of `runtime/nvn/vulkan/exec.c`), `runtime/vk_exec_xfer.c` (copies of `runtime/nvn/vulkan/exec.c`), `runtime/vk_exec_draw.c` (uniform buffer spans, texture and sampler descriptors and dispatch flow of `runtime/nvn/vulkan/exec.c`); in-game menu: `runtime/ui/menu.cpp` (Dear ImGui Vulkan set-up of `runtime/nvn/vulkan/imgui_glue.cpp`) |
+ | TotK Recomp input settings: per-stick round dead zones and the live stick reading, the walk key, the back paddles, the stick release after the menu and its 1 s limit, the virtual test gamepad | https://github.com/valentderah/totk-pc-recomp commits `ed1973a`, `9016b1e`, `c193b2a`, `2af42cc`, `6e73cd8`, `24c4a27`, `70a8383`, `d81249f`, Copyright (c) 2026 Valiantsin Dzerakh and contributors | MIT | `runtime/input.c`, `runtime/input_map.c`, `runtime/ui/menu.cpp`, `runtime/ui/option_rows.cpp` |
++| TotK Recomp opt-in first-touch Windows heap commitment (adapted to XC2 replay and file-read lifetimes) | https://github.com/valentderah/totk-pc-recomp @ `7ddb88399234c2c072c7223c7f4ead36340b8583`, Copyright (c) 2026 Valiantsin Dzerakh | MIT | `runtime/memory.c` |
+ | MacNativeGames TotK host runtime: dynamic linking, identity check, module permissions, guest memory and SVCs, threads, IPC, audio renderer, system services, RomFS and save storage, boot sequence, the NVN proc name list | https://github.com/ly05010419/MacNativeGames @ `b75be8cfa704df3701e86130c8ced268e79d6b11` (`games/totk/runtime/`, `games/totk/scripts/prepare_runtime.py`), Copyright (c) 2026 MacNativeGames contributors | MIT | `runtime/loader.c`, `runtime/memory.c`; `runtime/kernel.c`, `runtime/svc.c`, `runtime/ipc.c`, `runtime/ipc.h`, `runtime/audren.c`, `runtime/audren.h`, `runtime/audio_mixer.c`, `runtime/audio_effects.c`, `runtime/audio_effects.h`, `runtime/audio_reverb.c`, `runtime/audio_reverb.h` (SDL3 output replaces CoreAudio), `runtime/ov_system.c` (also `shared_font.c`: the BFTTF layout behind nn::pl), `runtime/ov_input.c` (also `hid_feedback.c`: vibration and six-axis handles and calls), `runtime/motion_fusion.c` (six-axis fusion of `motion_fusion.c`), `runtime/ov_media.c` (hardware Opus decoder over libopus), `runtime/swkbd_win.c` (`swkbd_host.c`: ShowKeyboardArg offsets, UTF-8/UTF-16 conversion, disabled-key filter, result codes; Win32 window replaces the macOS text bar), `runtime/ov_gfx.c`, `runtime/romfs.c`, `runtime/romfs_path.h`, `runtime/fs_host.c`, `runtime/fs.h`, `runtime/boot.c`; `runtime/gfx_window.c`; `tools/gen_nvn_procs.py`, `runtime/nvn_procs.inc` (`NVN/names.txt` and the `NVN_EXTRA` names of `totk_nvn_ext.c`) |
+ | MacNativeGames TotK frame-rate patches: 60 fps present-interval controller, real-time frame step and its present sampling, hair and cloth clock, trampoline slow-motion check (instruction words and 1.2.1 sites), player position chain; quick-menu capture background RomFS overlay | https://github.com/ly05010419/MacNativeGames @ `ebe621de99bfc48f3c42f2d2aa73e04fbcc6eae2` (`games/totk/runtime/game_patches.c`, `game_version.h`, `world_survey.c`, `games/totk/scripts/make_romfs_patches.py`), Copyright (c) 2026 MacNativeGames contributors | MIT | `runtime/frame_rate.c`, `recomp/patches-v121.txt`, `tools/make_romfs_patches.py` |
+ | MacNativeGames TotK virtual-core preemption: asynchronous preemption of an owner in top-level game code, priority inheritance through guest mutexes, the SDK's preemption-disable protocol (TLR+0x100/+0x102, SVC 0x36), the core-wait diagnostics | https://github.com/ly05010419/MacNativeGames @ `33e8fa83052ea1ae09a3583137008e9797e12950` (`games/totk/runtime/threads.c`, commits 8bf0893 and 19730cd), Copyright (c) 2026 MacNativeGames contributors | MIT | `runtime/kernel.c` (SuspendThread and a register-saving stub replace SIGUSR2), `runtime/hostfn.c`, `runtime/svc.c` (host depth) |
+diff --git a/docs/lazy-heap.md b/docs/lazy-heap.md
+new file mode 100644
+index 0000000..8678126
+--- /dev/null
++++ b/docs/lazy-heap.md
+@@ -0,0 +1,48 @@
++# Optional first-touch Windows heap commitment
++
++Set `heap_lazy = 1` in `xc2.ini`, or `XC2_HEAP_LAZY=1` in the process environment, before starting the game.
++The default is `0`. Restart after changing it. This is an experimental Windows memory option; it is not a
++new minimum-memory guarantee or an automatic recommendation for every PC.
++
++`memory.c` keeps the Switch heap's logical size and address range intact, but commits its Windows pages in
++1 MiB chunks when first read or written. An untouched chunk stays reserved. Kernel file reads/writes and
++Vulkan imports cannot use the process's first-touch exception handler, so their existing memory boundaries
++explicitly commit the relevant heap range before access. Importing a large pool can commit many chunks and
++reduce the saving. Committed chunks stay committed until the guest shrinks the heap; this does not discard
++live data, compress it or cap the working set.
++
++The technique comes from TotK Recomp's `runtime/memory.c`, functions `heap_commit_chunks`,
++`heap_commit_range` and `heap_fault`, adapted to XC2's replay recorder and file-read lifetime tracking.
++TotK's opt-in implementation and attribution are recorded in `THIRD_PARTY_NOTICES.md`. Its measured game
++results do not establish an XC2 gameplay benefit.
++
++On Windows, system commit is the amount backed by RAM or the page file. It differs from resident RAM.
++The native synthetic regression requests a 256 MiB heap and writes identical pages in its first 64 MiB.
++Three fresh paired process runs on the development laptop measured approximately 256.5 MiB additional
++process commit with eager commitment and 64.1 MiB with this option, about 192.4 MiB less. Both modes added
++approximately 64 MiB resident RAM. This demonstrates deferred commit for untouched heap pages, not a
++192 MiB reduction in gameplay working set. The cold 64 MiB write took 35.6–44.5 ms eagerly and 36.5–46.1 ms
++lazily in those runs; first-touch faults add work. Frame rate and gameplay stutter have not been measured.
++
++The same test uses the real `memory.c` and Windows platform implementation, including real read/write
++faults, file I/O, simultaneous first touches, stack mapping, freeze/thaw, shrink/regrow zeroing, guest memory
++queries and rejection of unrelated protection and execute faults. The guest/recorder heap-size API stays
++logical; commit/decommit records still describe actual mapping changes. Recorder capture uses its existing
++OS readability checks to skip reserved pages. A full native renderer capture has not been tested.
++
++The recorder prepares guest payload ranges before taking its nonrecursive log lock. A first-touch commit itself
++emits a COMMIT record; doing this while copying a payload under that lock would deadlock. A separate regression
++uses the actual recorder, memory implementation and Windows locks, verifies COMMIT precedes the copied payload,
++and checks the payload bytes. The initial port hung in this case; the preparation fix passes with both modes.
++
++No extra CPU instruction set, GPU extension or driver feature is required by this option. The ordinary
++XC2 platform/CPU/Vulkan requirements still apply. The regression compiles with `-march=x86-64-v2` and
++runs without a GPU, but has not run on older physical CPUs, different Windows releases or different GPUs.
++Native Vulkan import and full-gameplay compatibility remain unverified. Linux keeps its existing eager
++protection setup, whose physical backing is already demand-paged by the OS; setting this option there
++logs that it is Windows-only and leaves the existing behavior in place.
++
++Run `python tests/lazy_heap_test.py` on Windows with MSYS2 UCRT64 Clang and Vulkan/VMA headers. These headers are
++needed to compile the recorder fixture; it creates no Vulkan device. CI requires these dependencies and runs
++the same game-free native tests. Disable the option to return to the established eager heap path if a
++driver or workload does not work with it.
+diff --git a/runtime/cfg.c b/runtime/cfg.c
+index 18e1fb3..fc2623f 100644
+--- a/runtime/cfg.c
++++ b/runtime/cfg.c
+@@ -41,7 +41,7 @@ static const char *const known[] = {
+     "BIND_ZL", "BIND_ZR", "BLOCK_VIEWS_3D", "CALLCAP", "CALLCAP_FILES", "CALLCAP_MB", "CALLCAP_MS", "CAPTURE", "CLOTH_REALTIME", "CORE_DIAG", "CORE_FLOAT", "COPY_CACHE", "COPY_PAR", "COPY_PAR_MIN", "CRIT", "CRIT_OUT", "CUTSCENE_30", "DESC_TEMPLATE", "DEVICE_PROFILE", "DRAW_CALLERS", "DUMP", "DUMP_BUF", "DUMP_DIR", "DUMP_LOG", "DUMP_MESH", "DUMP_ONLY", "DUMP_PASS", "DUMP_PASS_ONLY", "DUMP_RAWF", "DUMP_SKIP_RUNS", "DUMP_TEX", "DUMP_UBO",
+     "EXEFS", "FEEDBACK", "FEEDBACK_SNAP", "FIX_C0", "FIX_ZERO", "FLIGHT", "FLIGHT_AT", "FLIGHT_CPU", "FLIGHT_DIR", "FLIGHT_EXIT", "FLIGHT_FRAMES",
+     "FLIGHT_SLOW_MS", "FNPROF", "FLIGHT_SPIKE_MS", "FLIGHT_THUMBS", "FPS60", "FPS_LIMIT", "FRAME_BOUND", "FRAME_GEN", "FRAME_GEN_TEST", "FRAME_GUARD","FREEZE_IDLE", "FREE_CORES", "FSR3", "FSR_BUILTIN", "FSR_JITTER", "FSR_MIP_BIAS", "FSR_VERSION", "GAME_TAA", "FULLSCREEN", "GAME_LANGS", "GATHER_BIAS", "GLOW_AUDIT", "GLOW_FULL", "GLOW_ORTHO", "GPL", "GPL_DRAW_BUILD", "GPU",
+-    "GPU_INDEX", "GPU_NAME", "HIGHFPS_FIX", "HID_TRACE", "HUD_CENTER", "INPUT", "INPUT_RECORD", "INPUT_SCRIPT", "JOB_POLL", "LANG", "LIB_PREBUILD",
++    "GPU_INDEX", "GPU_NAME", "HEAP_LAZY", "HIGHFPS_FIX", "HID_TRACE", "HUD_CENTER", "INPUT", "INPUT_RECORD", "INPUT_SCRIPT", "JOB_POLL", "LANG", "LIB_PREBUILD",
+     "LIB_PREBUILD_KEEP", "LIB_PREBUILD_THREADS", "LOCALE", "LOD_GUARD", "LSTICK_DEADZONE", "MEMORY", "MENU_LANG", "MENU_TEST",
+     "MENU_TEST_DIR", "MENU_TEST_SET", "MINIMAL_LAYOUT", "MIRROR_GAP", "MIRROR_LAZY", "MIRROR_STAGE", "MODS_BUILD", "MODS_DIR", "MODS_DISABLED", "MODS_ORDER", "MOTION", "MOUSE_SENS", "MOVIE_HOST", "MOVIE_PACE",
+     "ONE_PER_CORE", "ONLY_PROG", "OPERATION_MODE", "NO_GAME_SHARPEN", "OQ_GPU", "OQ_VISIBLE", "OUTPUT_RES", "PACE", "PAD_LAYOUT", "PATCH_OUTPUT", "PATCH_SCENE", "PERF_OVERLAY", "PERF_SLOW_MS", "PICTURE_FIT", "PIPELINE_CACHE", "PIPE_MEMO", "PIPE_PREBUILD", "PIPE_SKIP", "PIPE_SYNC", "PIPE_WAIT",
+diff --git a/runtime/fs_host.c b/runtime/fs_host.c
+index 7511ac7..eb87af0 100644
+--- a/runtime/fs_host.c
++++ b/runtime/fs_host.c
+@@ -1057,6 +1057,7 @@ static uint32_t write_file(uint64_t h, int64_t offset, const void *buffer, uint6
+     if (!plat_file_id(f, &id)) rt_fatal("fs: host save size");
+     if ((uint64_t)offset + size > id.size && !(mode & FS_OPEN_APPEND)) return FS_R_APPEND_REQUIRED;
+     if (file->save) save_touched();
++    mem_heap_commit((uintptr_t)buffer, size);   // kernel reads do not fault in reserved heap pages
+     for (uint64_t done = 0; done < size;) {
+         uint32_t chunk = size - done > 0x40000000 ? 0x40000000 : (uint32_t)(size - done);
+         int64_t put = plat_file_pwrite(f, (const uint8_t *)buffer + done, chunk, (uint64_t)offset + done);
+diff --git a/runtime/host.h b/runtime/host.h
+index 10ef51b..5ecf295 100644
+--- a/runtime/host.h
++++ b/runtime/host.h
+@@ -160,6 +160,9 @@ void mem_init(void);                                       // reserve every regi
+                                                            // (up to 20 times, XC2_REEXEC), then fatal
+ const RtGuestLayout *mem_layout(void);
+ uint32_t mem_set_heap_size(uint64_t size, uint64_t *addr);                      // 0x01
++int mem_heap_lazy(void);                         // Windows opt-in first-touch heap commitment
++void mem_heap_commit(uint64_t addr, uint64_t n);  // precommit heap bytes before kernel/driver access; no-op by default
++uint64_t mem_heap_uncommitted(void);              // logical heap bytes not yet charged to Windows commit
+ uint64_t mem_heap_committed(void);                                              // the heap's size as last set
+ uint32_t mem_set_permission(uint64_t a, uint64_t n, uint32_t perm);             // 0x02
+ uint32_t mem_set_attribute(uint64_t a, uint64_t n, uint32_t mask, uint32_t at); // 0x03
+diff --git a/runtime/ipc.c b/runtime/ipc.c
+index bd14975..e373cf0 100644
+--- a/runtime/ipc.c
++++ b/runtime/ipc.c
+@@ -64,7 +64,10 @@ void ipc_handle_closed(int kind, void *obj) {
+ }
+ 
+ // ---- helpers for services
+-static int readable(uint64_t a, uint64_t n) { return plat_mem_readable(a, n); }
++static int readable(uint64_t a, uint64_t n) {
++    mem_heap_commit(a, n);   // a valid untouched lazy heap range must exist before OS readability checks
++    return plat_mem_readable(a, n);
++}
+ 
+ void ipc_backtrace(void) {
+     const Cpu *c = t_req;
+diff --git a/runtime/memory.c b/runtime/memory.c
+index 59fc62b..3b53f89 100644
+--- a/runtime/memory.c
++++ b/runtime/memory.c
+@@ -1,6 +1,8 @@
+ // Adapted from MacNativeGames games/totk/runtime/services.c and loader.c @ b75be8c (MIT, Copyright (c) 2026
+ // MacNativeGames contributors), and LAS Recomp runtime/main.c and platform/windows.c @ da35b83 (MIT, Copyright (c)
+ // 2026 Peiikai).
++// Lazy heap adapted from TotK Recomp memory.c @ 7ddb88399234c2c072c7223c7f4ead36340b8583
++// (MIT, Copyright (c) 2026 Valiantsin Dzerakh).
+ // Guest address space and the memory SVCs: heap, module data permissions, stack moves,
+ // QueryMemory, physical memory in the alias region, GetInfo memory ids, and the kernel-region allocator.
+ //
+@@ -119,10 +121,13 @@ static void thaw_range_locked(uint64_t a, uint64_t n, int why) {
+     for (uint64_t r = r0; r <= r1; r++) thaw_locked(r, why, why == 2);
+ }
+ 
++static void heap_commit_range(uint64_t a, uint64_t n);
++
+ void mem_thaw(uint64_t a, uint64_t n) {
+     plat_mutex_lock(&frz_lock);   // also when nothing is frozen: the hold keeps a read's buffer writable
+     thaw_range_locked(a, n, 2);
+     plat_mutex_unlock(&frz_lock);
++    heap_commit_range(a, n);
+ }
+ 
+ // ---- copies into guest memory whose pages the kernel faults in
+@@ -253,6 +258,7 @@ static void read_busy_locked(uint64_t a, uint64_t n, int delta) {
+ }
+ 
+ void mem_read_begin(uint64_t a, uint64_t n) {
++    heap_commit_range(a, n);   // kernel writes cannot fault in reserved heap pages
+     if (frz_read_hold < 0) {
+         const char *e = cfg_get("XC2_FRZ_READ");
+         frz_read_hold = e && !strcmp(e, "hold");
+@@ -349,6 +355,67 @@ static void commit(uint64_t a, uint64_t n, const char *what) {
+     if (!ok) rt_fatal("memory: commit %s %#llx+%#llx failed", what, (unsigned long long)a, (unsigned long long)n);
+ }
+ 
++// ---- heap pages committed on first use (Windows, opt-in)
++// Preserve the logical Switch heap while deferring Windows commit until a chunk is read or written. A 1 MiB
++// chunk map avoids VirtualQuery on every first touch. Linux already backs protected reservations lazily, so this
++// mode is Windows-only. Default eager commitment remains unchanged.
++#define LAZY_CHUNK 0x100000ull   // divides SetHeapSize's 2 MiB granularity
++static int heap_lazy;
++static uint8_t *lazy_map;
++static PlatMutex lazy_lock = PLAT_MUTEX_INIT;   // lock -> lazy_lock -> frz_lock; never held across a guest access
++static volatile uint64_t heap_committed;
++
++// Recheck the live size under lazy_lock: a first-touch fault sampled before a concurrent shrink must not recommit
++// the removed tail. Both registration of a chunk and publication of a smaller heap happen under this lock.
++static int heap_commit_chunks(uint64_t i0, uint64_t i1) {
++    int committed = 0;
++    plat_mutex_lock(&lazy_lock);
++    uint64_t size = __atomic_load_n(&heap_size, __ATOMIC_ACQUIRE), end = size / LAZY_CHUNK;
++    if (i1 > end) i1 = end;
++    for (uint64_t i = i0; i < i1;) {
++        if (__atomic_load_n(&lazy_map[i], __ATOMIC_ACQUIRE)) { i++; continue; }
++        uint64_t j = i;
++        while (j < i1 && !lazy_map[j]) j++;
++        commit(L.heap.base + i * LAZY_CHUNK, (j - i) * LAZY_CHUNK, "heap on first use");
++        __atomic_add_fetch(&heap_committed, (j - i) * LAZY_CHUNK, __ATOMIC_RELAXED);
++        for (uint64_t k = i; k < j; k++) __atomic_store_n(&lazy_map[k], 1, __ATOMIC_RELEASE);
++        committed = 1;
++        i = j;
++    }
++    plat_mutex_unlock(&lazy_lock);
++    return committed;
++}
++
++static void heap_commit_range(uint64_t a, uint64_t n) {
++    if (!heap_lazy || !n || a + n < a) return;
++    uint64_t base = L.heap.base, size = __atomic_load_n(&heap_size, __ATOMIC_ACQUIRE), top = base + size;
++    uint64_t lo = a > base ? a : base, hi = a + n < top ? a + n : top;
++    if (lo >= hi) return;
++    uint64_t i = (lo - base) / LAZY_CHUNK, end = (hi - base + LAZY_CHUNK - 1) / LAZY_CHUNK;
++    while (i < end && __atomic_load_n(&lazy_map[i], __ATOMIC_ACQUIRE)) i++;
++    if (i < end) heap_commit_chunks(i, end);
++}
++
++static int heap_fault(uint64_t a) {
++    if (!heap_lazy || a < L.heap.base) return 0;
++    uint64_t size = __atomic_load_n(&heap_size, __ATOMIC_ACQUIRE), off = a - L.heap.base;
++    if (off >= size) return 0;
++    uint64_t i = off / LAZY_CHUNK;
++    if (__atomic_load_n(&lazy_map[i], __ATOMIC_ACQUIRE)) return 0;
++    return heap_commit_chunks(i, i + 1);
++}
++
++// thaw_fault also accepts a read/write page another thread committed after the fault was raised. It still rejects
++// inaccessible moved-stack source pages, and executable access violations never reach this hook.
++static int mem_fault(uint64_t a) { return heap_fault(a) || thaw_fault(a); }
++int mem_heap_lazy(void) { return heap_lazy; }
++void mem_heap_commit(uint64_t a, uint64_t n) { heap_commit_range(a, n); }
++uint64_t mem_heap_uncommitted(void) {
++    if (!heap_lazy) return 0;
++    uint64_t size = __atomic_load_n(&heap_size, __ATOMIC_ACQUIRE), done = __atomic_load_n(&heap_committed, __ATOMIC_RELAXED);
++    return size > done ? size - done : 0;
++}
++
+ static void decommit(uint64_t a, uint64_t n, const char *what) {
+     plat_mutex_lock(&frz_lock);
+     thaw_range_locked(a, n, 3);
+@@ -398,12 +465,19 @@ void mem_init(void) {
+         if (reserve_at(at, ALIAS_SIZE, 1)) alias = at;
+     if (!alias) reexec_or_fail("a 64 GiB alias region below 2^39");
+ 
+-    plat_mem_fault_hook(thaw_fault);   // before the crash handler
++    plat_mem_fault_hook(mem_fault);   // before the crash handler
+     alias_pages = calloc(ALIAS_PAGES, 1);
+     if (!alias_pages) rt_fatal("memory: cannot allocate the alias page map");
+     // xc2.ini is read here, once the address space is claimed and before the first setting: the pool size below
+     // depends on XC2_APP_POOL and on the resolution settings (resolution.c decides them once, on this first call).
+     cfg_init();
++    const char *lazy = cfg_get("XC2_HEAP_LAZY");
++#ifdef _WIN32
++    heap_lazy = lazy && atoi(lazy) != 0;
++    plat_mem_fault_reads(heap_lazy);
++#else
++    if (lazy && atoi(lazy)) rt_log("memory: XC2_HEAP_LAZY is Windows-only; keeping eager heap commitment");
++#endif
+     const char *pool = cfg_get("XC2_APP_POOL");
+     L = (RtGuestLayout){
+         .aslr = {low, RT_ADDRESS_LIMIT - low},
+@@ -415,6 +489,11 @@ void mem_init(void) {
+         .pool = pool ? strtoull(pool, NULL, 0) : DEFAULT_POOL + res_heap_extra_bytes(),   // resolution.c
+     };
+     if (!L.pool) rt_fatal("memory: XC2_APP_POOL is 0");
++    if (heap_lazy) {
++        lazy_map = calloc(L.heap.size / LAZY_CHUNK, 1);
++        if (!lazy_map) rt_fatal("memory: cannot allocate the heap chunk map");
++        rt_log("memory: lazy Windows heap commitment enabled (1 MiB chunks; XC2_HEAP_LAZY)");
++    }
+ }
+ 
+ const RtGuestLayout *mem_layout(void) { return &L; }
+@@ -443,8 +522,8 @@ static uint64_t image_bytes(void) {
+ static int overlaps(uint64_t a, uint64_t n, uint64_t b, uint64_t m) { return a < b + m && b < a + n; }
+ static int inside(uint64_t a, uint64_t n, RtRange r) { return a >= r.base && n <= r.size && a - r.base <= r.size - n; }
+ 
+-// The heap block's committed size (SetHeapSize's last value). Read without the memory lock: the replay recorder reads it
+-// on the game's own threads, which are the only ones that change it.
++// The guest-visible heap size (SetHeapSize's last value), also the recorder's query upper bound. In lazy mode Windows
++// commitment can contain reserved holes; the recorder checks OS readability before copying a page.
+ uint64_t mem_heap_committed(void) { return __atomic_load_n(&heap_size, __ATOMIC_ACQUIRE); }
+ 
+ // ---- 0x01 SetHeapSize
+@@ -456,9 +535,23 @@ uint32_t mem_set_heap_size(uint64_t size, uint64_t *addr) {
+                (unsigned long long)HEAP_CAP, (unsigned long long)image_bytes(), (unsigned long long)L.pool);
+         return R_INVALID_STATE;
+     }
+-    if (size > heap_size) commit(L.heap.base + heap_size, size - heap_size, "heap");
+-    if (size < heap_size) decommit(L.heap.base + size, heap_size - size, "heap");
+-    __atomic_store_n(&heap_size, size, __ATOMIC_RELEASE);
++    if (heap_lazy) {
++        plat_mutex_lock(&lazy_lock);
++        if (size < heap_size) {
++            for (uint64_t i = size / LAZY_CHUNK; i < heap_size / LAZY_CHUNK; i++) {
++                if (!lazy_map[i]) continue;
++                decommit(L.heap.base + i * LAZY_CHUNK, LAZY_CHUNK, "heap");
++                __atomic_store_n(&lazy_map[i], 0, __ATOMIC_RELEASE);
++                __atomic_sub_fetch(&heap_committed, LAZY_CHUNK, __ATOMIC_RELAXED);
++            }
++        }
++        __atomic_store_n(&heap_size, size, __ATOMIC_RELEASE);
++        plat_mutex_unlock(&lazy_lock);
++    } else {
++        if (size > heap_size) commit(L.heap.base + heap_size, size - heap_size, "heap");
++        if (size < heap_size) decommit(L.heap.base + size, heap_size - size, "heap");
++        __atomic_store_n(&heap_size, size, __ATOMIC_RELEASE);
++    }
+     plat_mutex_unlock(&lock);
+     rt_logf("memory: SetHeapSize %#llx at %#llx\n", (unsigned long long)size, (unsigned long long)L.heap.base);
+     if (addr) *addr = L.heap.base;
+diff --git a/runtime/platform/linux.c b/runtime/platform/linux.c
+index 7de3697..816f03b 100644
+--- a/runtime/platform/linux.c
++++ b/runtime/platform/linux.c
+@@ -977,6 +977,8 @@ static void fault_install(void) {
+     sigaction(SIGFPE, &sa, NULL);
+ }
+ 
++void plat_mem_fault_reads(int on) { (void)on; }   // lazy heap commitment is Windows-only
++
+ void plat_mem_fault_hook(int (*fn)(uint64_t addr)) {
+     fault_hook = fn;
+     fault_install();
+diff --git a/runtime/platform/platform.h b/runtime/platform/platform.h
+index f6f6c7e..61545d7 100644
+--- a/runtime/platform/platform.h
++++ b/runtime/platform/platform.h
+@@ -206,6 +206,8 @@ uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t m
+ // A write that faulted on a read-only page at addr goes to fn first; fn returns 1 when it made the page writable and
+ // the write should run again, 0 to let the fault go on (to the crash handler). One hook per process.
+ void plat_mem_fault_hook(int (*fn)(uint64_t addr));
++// Windows only: also send read faults to the memory hook. Execute faults never go there. Off by default.
++void plat_mem_fault_reads(int on);
+ // Starts this program again with the same arguments and ends this process with the new one's exit code (Windows), or
+ // replaces this process with it (Linux). Environment changes made before the call are passed on.
+ _Noreturn void plat_reexec(void);
+diff --git a/runtime/platform/win32.c b/runtime/platform/win32.c
+index e1099e2..610eb2f 100644
+--- a/runtime/platform/win32.c
++++ b/runtime/platform/win32.c
+@@ -619,11 +619,13 @@ uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t m
+ }
+ 
+ static int (*fault_hook)(uint64_t addr);
++static int fault_reads;
+ 
+-// A write access violation (ExceptionInformation[0] == 1) goes to the hook; registered first, before the crash handler.
++// Writes go to the hook first. Optional reads commit lazy heap chunks; execute faults always bypass it.
+ static LONG CALLBACK fault_veh(EXCEPTION_POINTERS *ep) {
+     const EXCEPTION_RECORD *er = ep->ExceptionRecord;
+-    if (er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || er->NumberParameters < 2 || er->ExceptionInformation[0] != 1)
++    if (er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || er->NumberParameters < 2 ||
++        (er->ExceptionInformation[0] != 1 && (!fault_reads || er->ExceptionInformation[0] != 0)))
+         return EXCEPTION_CONTINUE_SEARCH;
+     return fault_hook((uint64_t)er->ExceptionInformation[1]) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
+ }
+@@ -633,6 +635,8 @@ void plat_mem_fault_hook(int (*fn)(uint64_t addr)) {
+     AddVectoredExceptionHandler(1, fault_veh);
+ }
+ 
++void plat_mem_fault_reads(int on) { fault_reads = on != 0; }
++
+ static void (*crash_fn)(const PlatCrash *c);
+ 
+ static LONG CALLBACK crash_veh(EXCEPTION_POINTERS *ep) {
+diff --git a/runtime/replay_rec.c b/runtime/replay_rec.c
+index 045f6dd..ca975e3 100644
+--- a/runtime/replay_rec.c
++++ b/runtime/replay_rec.c
+@@ -168,6 +168,12 @@ static void rec_at_exit(void) { close_log("the game ended"); }
+ 
+ // Appends one record whose payload is the parts, in order.
+ static void put(uint32_t kind, const Part *parts, size_t count) {
++    // A first read of an untouched lazy heap chunk emits RR_COMMIT through put. Fault it in before log_lock,
++    // so log_bytes cannot reenter this nonrecursive lock while copying a guest payload. Header-only commit records
++    // point at the host stack, outside the guest heap, so their preparation does not recurse into a heap commit.
++    if (mem_heap_lazy())
++        for (size_t i = 0; i < count; i++)
++            if (parts[i].p) mem_heap_commit((uint64_t)(uintptr_t)parts[i].p, parts[i].n);
+     plat_mutex_lock(&log_lock);
+     if (log_f && armed) {
+         uint64_t total = 0;
+diff --git a/runtime/svc.c b/runtime/svc.c
+index c760aca..128021a 100644
+--- a/runtime/svc.c
++++ b/runtime/svc.c
+@@ -26,7 +26,10 @@ RtStats rt_stats(void) {
+     return (RtStats){__atomic_load_n(&g_svcs, __ATOMIC_RELAXED), kern_threads_created(), hostfn_calls()};
+ }
+ 
+-static int readable(uint64_t a, uint64_t n) { return plat_mem_readable(a, n); }
++static int readable(uint64_t a, uint64_t n) {
++    mem_heap_commit(a, n);   // a valid untouched lazy heap range must exist before OS readability checks
++    return plat_mem_readable(a, n);
++}
+ 
+ void kern_backtrace(const Cpu *c) {
+     char d[160];
+diff --git a/tests/lazy_heap_fixture.c b/tests/lazy_heap_fixture.c
+new file mode 100644
+index 0000000..7ce5c9e
+--- /dev/null
++++ b/tests/lazy_heap_fixture.c
+@@ -0,0 +1,159 @@
++// Real memory.c and Windows platform functions; only game/config/recorder services are fixtures.
++#include "../runtime/memory.c"
++#include <windows.h>
++
++const RtLayoutEntry rt_layout[] = {{"synthetic", RT_MAIN_BASE, 0x10000}};
++const int rt_layout_count = 1;
++unsigned rt_trace;
++int callcap_level;
++void cfg_init(void) {}
++const char *cfg_get(const char *name) { return getenv(name); }
++uint64_t res_heap_extra_bytes(void) { return 0; }
++int ldr_count(void) { return 0; }
++const RtLoaded *ldr_module(int i) { (void)i; return NULL; }
++void rec_note_commit(uint64_t a, uint64_t n) { (void)a; (void)n; }
++void rec_note_decommit(uint64_t a, uint64_t n) { (void)a; (void)n; }
++void rt_log(const char *fmt, ...) { (void)fmt; }
++void rt_logf(const char *fmt, ...) { (void)fmt; }
++_Noreturn void rt_fatal(const char *fmt, ...) {
++    va_list ap;
++    va_start(ap, fmt);
++    vfprintf(stderr, fmt, ap);
++    va_end(ap);
++    fputc('\n', stderr);
++    exit(90);
++}
++#define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); exit(91); } } while (0)
++#define MiB (1ull << 20)
++static volatile uint8_t *heap;
++static PlatEvent start;
++static LONG CALLBACK execute_fault(EXCEPTION_POINTERS *ep) {
++    const EXCEPTION_RECORD *er = ep->ExceptionRecord;
++    if (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && er->NumberParameters >= 2 &&
++        er->ExceptionInformation[0] == 8) ExitProcess(37);
++    return EXCEPTION_CONTINUE_SEARCH;
++}
++static void touch(void *arg) {
++    uintptr_t i = (uintptr_t)arg;
++    plat_event_wait(&start);
++    // Distinct bytes of one initially reserved chunk; eight concurrent faults must charge it only once.
++    heap[180 * MiB + i * 4096] = (uint8_t)(i + 1);
++}
++static int state(uint64_t at) {
++    uint64_t end;
++    return plat_mem_state(at, at + 4096, &end);
++}
++int main(int argc, char **argv) {
++    CHECK(argc == 2 || argc == 3);
++    mem_init();
++    int lazy = atoi(argv[1]);
++    CHECK(mem_heap_lazy() == lazy);
++    uint64_t resident0, private0, resident1, private1, base;
++    plat_process_memory(&resident0, &private0);
++    CHECK(mem_set_heap_size(256 * MiB, &base) == 0);
++    heap = (volatile uint8_t *)(uintptr_t)base;
++    CHECK(mem_heap_committed() == 256 * MiB);   // guest/recorder size remains logical
++    CHECK(mem_heap_uncommitted() == (lazy ? 256 * MiB : 0));
++    CHECK(state(base + 100 * MiB) == (lazy ? PLAT_MEM_RESERVED : PLAT_PROT_RW));
++    if (argc == 3) {
++        CHECK(!strcmp(argv[2], "execute"));
++        CHECK(AddVectoredExceptionHandler(0, execute_fault));
++        heap[0] = 0xc3;   // RET on a writable, non-executable guest heap page
++        ((void (*)(void))(uintptr_t)heap)();
++        return 92;
++    }
++    uint64_t t0 = plat_now_ns();
++    for (uint64_t a = 0; a < 64 * MiB; a += 4096) heap[a] = 7;
++    uint64_t ns = plat_now_ns() - t0;
++    plat_process_memory(&resident1, &private1);
++    printf("MEMORY %llu %llu %llu %llu %llu %llu\n", (unsigned long long)private0,
++           (unsigned long long)private1, (unsigned long long)resident0, (unsigned long long)resident1,
++           (unsigned long long)ns, (unsigned long long)mem_heap_uncommitted());
++    CHECK(mem_heap_uncommitted() == (lazy ? 192 * MiB : 0));
++    uint64_t *pages = malloc(65536 * sizeof *pages);
++    CHECK(pages);
++    CHECK(mem_written_peek(base, 256 * MiB, pages, 65536) == (64 * MiB) / 4096);
++    free(pages);   // recorder/write-watch queries may span reserved holes in the logical heap
++
++    CHECK(heap[80 * MiB] == 0);   // first READ also commits and retries
++    heap[100 * MiB] = 17;
++    CHECK(heap[100 * MiB] == 17);
++    CHECK(state(base + 80 * MiB) == PLAT_PROT_RW);
++    RtMemoryInfo info;
++    CHECK(mem_query(base + 200 * MiB, &info) == 0);
++    CHECK(info.state == ST_NORMAL && info.perm == PERM_RW);
++
++    // Kernel I/O does not invoke our exception hook. Commit explicitly through the production pre-read/thaw paths.
++    mem_heap_commit(base + 120 * MiB, 4096);
++    CHECK(state(base + 120 * MiB) == PLAT_PROT_RW);
++    char folder[MAX_PATH], path[MAX_PATH];
++    CHECK(GetTempPathA(sizeof folder, folder));
++    CHECK(GetTempFileNameA(folder, "xc2", 0, path));
++    HANDLE file = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
++                              FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
++    CHECK(file != INVALID_HANDLE_VALUE);
++    DWORD n;
++    CHECK(WriteFile(file, (const void *)(uintptr_t)(base + 120 * MiB), 4096, &n, NULL) && n == 4096);
++    CHECK(SetFilePointer(file, 0, NULL, FILE_BEGIN) != INVALID_SET_FILE_POINTER);
++    mem_read_begin(base + 130 * MiB, 4096);
++    CHECK(ReadFile(file, (void *)(uintptr_t)(base + 130 * MiB), 4096, &n, NULL) && n == 4096);
++    mem_read_end(base + 130 * MiB, 4096);
++    CHECK(heap[130 * MiB] == 0);
++    CloseHandle(file);
++    mem_thaw(base + 132 * MiB, 4096);   // Vulkan import boundary uses this path
++    CHECK(state(base + 132 * MiB) == PLAT_PROT_RW);
++
++    // MapMemory faults in a fresh source while copying, preserves no-access, then copies back on unmap.
++    uint64_t stack = L.stack.base;
++    CHECK(mem_map(stack, base + 140 * MiB, 4096) == 0);
++    CHECK(state(base + 140 * MiB) == PLAT_PROT_NONE);
++    mem_heap_commit(base + 140 * MiB, 4096);
++    CHECK(state(base + 140 * MiB) == PLAT_PROT_NONE);
++    CHECK(mem_fault(base + 140 * MiB) == 0);
++    *(uint8_t *)(uintptr_t)stack = 42;
++    CHECK(mem_unmap(stack, base + 140 * MiB, 4096) == 0);
++    CHECK(heap[140 * MiB] == 42);
++
++    mem_heap_commit(base + 160 * MiB, 2 * MiB);
++    CHECK(mem_freeze(base + 160 * MiB));
++    mem_heap_commit(base + 160 * MiB, 4096);
++    CHECK(state(base + 160 * MiB) == PLAT_PROT_READ);
++    heap[160 * MiB] = 23;   // existing freeze write-fault behavior still works
++    CHECK(!mem_frozen(base + 160 * MiB));
++    // A protection violation unrelated to our freezes must reach the crash handler, never retry forever.
++    CHECK(plat_mem_protect(base + 160 * MiB, 4096, PLAT_PROT_READ));
++    CHECK(mem_fault(base + 160 * MiB) == 0);
++    CHECK(plat_mem_protect(base + 160 * MiB, 4096, PLAT_PROT_NONE));
++    CHECK(mem_fault(base + 160 * MiB) == 0);
++    CHECK(plat_mem_protect(base + 160 * MiB, 4096, PLAT_PROT_RW));
++
++    plat_event_init(&start, 1, 0);
++    uint64_t uncommitted = mem_heap_uncommitted();
++    PlatThread *threads[8];
++    for (uintptr_t i = 0; i < 8; i++) CHECK((threads[i] = plat_thread_new(touch, (void *)i, "heap-fixture")));
++    plat_event_set(&start);
++    for (int i = 0; i < 8; i++) plat_thread_join(threads[i]);
++    for (int i = 0; i < 8; i++) CHECK(heap[180 * MiB + i * 4096] == i + 1);
++    CHECK(mem_heap_uncommitted() == (lazy ? uncommitted - MiB : 0));
++
++    // Shrinking clears only committed chunks; growing leaves the removed tail zero and lazy again.
++    CHECK(mem_set_heap_size(64 * MiB, &base) == 0);
++    CHECK(state(base + 100 * MiB) == PLAT_MEM_RESERVED);
++    if (lazy) CHECK(!heap_commit_chunks(100, 101));   // a first touch sampled before the shrink cannot revive the tail
++    CHECK(mem_heap_uncommitted() == 0);
++    CHECK(heap[0] == 7);
++    CHECK(mem_set_heap_size(256 * MiB, &base) == 0);
++    CHECK(mem_heap_uncommitted() == (lazy ? 192 * MiB : 0));
++    CHECK(heap[100 * MiB] == 0);
++    CHECK(mem_set_heap_size(64 * MiB + 4096, NULL) == R_INVALID_STATE);
++    CHECK(mem_set_heap_size(HEAP_CAP + 2 * MiB, NULL) == R_INVALID_STATE);
++    CHECK(mem_set_heap_size(4 * GiB, NULL) == R_INVALID_STATE);   // lazy mode still obeys the logical pool budget
++    uint64_t done = __atomic_load_n(&heap_committed, __ATOMIC_RELAXED);
++    mem_heap_commit(UINT64_MAX - 1, 8);
++    CHECK(__atomic_load_n(&heap_committed, __ATOMIC_RELAXED) == done);
++    CHECK(mem_set_heap_size(0, NULL) == 0);
++    CHECK(mem_heap_uncommitted() == 0);
++    CHECK(mem_fault(base) == 0);
++    puts("FUNCTIONAL PASS");
++    return 0;
++}
+diff --git a/tests/lazy_heap_recorder_fixture.c b/tests/lazy_heap_recorder_fixture.c
+new file mode 100644
+index 0000000..ba6c7e7
+--- /dev/null
++++ b/tests/lazy_heap_recorder_fixture.c
+@@ -0,0 +1,61 @@
++// The real recorder and guest memory implementation, with real Windows mutexes
++// and access faults. No renderer, game content or capture file is needed.
++#include <stdarg.h>
++#include "../runtime/replay_rec.c"
++
++const RtLayoutEntry rt_layout[] = {{"synthetic", RT_MAIN_BASE, 0x10000}};
++const int rt_layout_count = 1;
++unsigned rt_trace;
++int callcap_level;
++void cfg_init(void) {}
++const char *cfg_get(const char *name) { return getenv(name); }
++uint64_t res_heap_extra_bytes(void) { return 0; }
++int ldr_count(void) { return 0; }
++const RtLoaded *ldr_module(int i) { (void)i; return NULL; }
++void rt_log(const char *fmt, ...) { (void)fmt; }
++void rt_logf(const char *fmt, ...) { (void)fmt; }
++_Noreturn void rt_fatal(const char *fmt, ...) {
++    va_list ap;
++    va_start(ap, fmt);
++    vfprintf(stderr, fmt, ap);
++    va_end(ap);
++    exit(90);
++}
++#define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); exit(91); } } while (0)
++
++int main(void) {
++    mem_init();
++    uint64_t base;
++    CHECK(mem_set_heap_size(2u << 20, &base) == 0);
++    int lazy = mem_heap_lazy();
++    CHECK(mem_heap_uncommitted() == (lazy ? 2u << 20 : 0));
++    log_buf = malloc(LOG_BUF);
++    CHECK(log_buf);
++    // put buffers these small records without a write. This sentinel must never
++    // reach a platform file call; the fixture checks every byte below instead.
++    log_f = (PlatFile *)(uintptr_t)1;
++    armed = live = 1;
++    Part payload = {(const void *)(uintptr_t)(base + (1u << 20) + 64), 32};
++    put(RR_WRITE, &payload, 1);
++    size_t at = 0;
++    RecRecord record;
++    if (lazy) {
++        memcpy(&record, log_buf, sizeof record);
++        CHECK(record.kind == RR_COMMIT && record.size == 16);
++        uint64_t range[2];
++        memcpy(range, log_buf + sizeof record, sizeof range);
++        CHECK(range[0] == base + (1u << 20) && range[1] == (1u << 20));
++        at = sizeof record + sizeof range;
++        CHECK(mem_heap_uncommitted() == (1u << 20));
++    }
++    memcpy(&record, log_buf + at, sizeof record);
++    CHECK(record.kind == RR_WRITE && record.size == payload.n);
++    at += sizeof record;
++    CHECK(log_len == at + payload.n);
++    for (size_t i = 0; i < payload.n; i++) CHECK(log_buf[at + i] == 0);
++    log_f = NULL;
++    armed = live = 0;
++    free(log_buf);
++    puts("RECORDER PASS");
++    return 0;
++}
+diff --git a/tests/lazy_heap_test.py b/tests/lazy_heap_test.py
+new file mode 100644
+index 0000000..006e1dc
+--- /dev/null
++++ b/tests/lazy_heap_test.py
+@@ -0,0 +1,107 @@
++"""Actual Windows first-touch faults, file I/O and process commit, without a game or GPU."""
++import json
++import os
++from pathlib import Path
++import shutil
++import subprocess
++import tempfile
++import unittest
++
++ROOT = Path(__file__).resolve().parents[1]
++MIB = 1 << 20
++
++
++@unittest.skipUnless(os.name == 'nt', 'Windows commit accounting and exception test')
++class LazyHeapTest(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        cc = shutil.which(os.environ.get('CC', 'C:/msys64/ucrt64/bin/clang.exe'))
++        if not cc:
++            if os.environ.get('XC2_TEST_REQUIRE_DEPS') == '1':
++                raise AssertionError('MSYS2 Clang required')
++            raise unittest.SkipTest('MSYS2 Clang required')
++        build = ROOT / 'build'
++        build.mkdir(exist_ok=True)
++        cls.tmp = tempfile.TemporaryDirectory(prefix='lazy-heap-', dir=build)
++        cls.addClassCleanup(cls.tmp.cleanup)
++        cls.exe = Path(cls.tmp.name) / 'heap.exe'
++        command = [cc, '-std=gnu17', '-O2', '-march=x86-64-v2', '-ffunction-sections', '-fdata-sections',
++                   '-fno-asynchronous-unwind-tables', '-fno-unwind-tables', '-I', str(ROOT / 'runtime'),
++                   str(ROOT / 'tests/lazy_heap_fixture.c'), str(ROOT / 'runtime/platform/win32.c'),
++                   str(ROOT / 'runtime/platform/common.c'), '-Wl,--gc-sections', '-lbcrypt', '-lpdh',
++                   '-lpsapi', '-lwinmm', '-lshell32', '-lole32', '-ladvapi32', '-luuid', '-o', str(cls.exe)]
++        built = subprocess.run(command, capture_output=True, text=True, timeout=60)
++        if built.returncode:
++            raise AssertionError(built.stdout + built.stderr)
++        include = Path(cc).parent.parent / 'include'
++        vma_paths = ([Path(os.environ['VMA_INCLUDE_DIR'])] if os.environ.get('VMA_INCLUDE_DIR') else []) + \
++                    [include / 'vma', include]
++        vk_paths = ([Path(os.environ['VULKAN_INCLUDE_DIR'])] if os.environ.get('VULKAN_INCLUDE_DIR') else []) + [include]
++        vma = next((p for p in vma_paths if (p / 'vk_mem_alloc.h').is_file()), None)
++        vulkan = next((p for p in vk_paths if (p / 'vulkan/vulkan.h').is_file()), None)
++        if not vma or not vulkan:
++            if os.environ.get('XC2_TEST_REQUIRE_DEPS') == '1':
++                raise AssertionError('Vulkan and VMA headers required for the actual recorder fixture')
++            raise unittest.SkipTest('Vulkan and VMA headers required for the actual recorder fixture')
++        cls.recorder = Path(cls.tmp.name) / 'recorder.exe'
++        recorder = list(command)
++        at = recorder.index(str(ROOT / 'tests/lazy_heap_fixture.c'))
++        recorder[at:at + 1] = [str(ROOT / 'tests/lazy_heap_recorder_fixture.c'), str(ROOT / 'runtime/memory.c')]
++        recorder[recorder.index(str(cls.exe))] = str(cls.recorder)
++        recorder += ['-I', str(vma), '-I', str(vulkan)]
++        built = subprocess.run(recorder, capture_output=True, text=True, timeout=60)
++        if built.returncode:
++            raise AssertionError(built.stdout + built.stderr)
++
++    def run_case(self, setting, execute=False):
++        env = dict(os.environ)
++        # The fixture deliberately reads the environment in place of the normal ini parser.
++        env.pop('XC2_HEAP_LAZY', None)
++        env.pop('XC2_APP_POOL', None)
++        env.pop('XC2_FRZ_READ', None)
++        if setting is not None:
++            env['XC2_HEAP_LAZY'] = str(setting)
++        lazy = int(setting or 0)
++        run = subprocess.run([str(self.exe), str(lazy), *(['execute'] if execute else [])],
++                             env=env, capture_output=True, text=True, timeout=20)
++        self.assertEqual(run.returncode, 37 if execute else 0, run.stdout + run.stderr)
++        if execute:
++            return None
++        self.assertIn('FUNCTIONAL PASS', run.stdout)
++        line = next(line for line in run.stdout.splitlines() if line.startswith('MEMORY '))
++        p0, p1, r0, r1, ns, uncommitted = map(int, line.split()[1:])
++        return {'private_growth': p1 - p0, 'resident_growth': r1 - r0,
++                'touch_ns': ns, 'uncommitted': uncommitted}
++
++    def test_default_is_eager(self):
++        measured = self.run_case(None)
++        self.assertEqual(measured['uncommitted'], 0)
++
++    def test_lazy_commit_saves_commit_with_identical_touched_pages(self):
++        measured = []
++        for _ in range(3):
++            eager, lazy = self.run_case(0), self.run_case(1)
++            self.assertEqual(lazy['uncommitted'], 192 * MIB)
++            # A large margin tolerates ordinary process bookkeeping. Resident memory and timing are
++            # reported, not asserted: both modes touch the same pages and background load changes them.
++            self.assertGreater(eager['private_growth'] - lazy['private_growth'], 128 * MIB)
++            measured.append({'eager': eager, 'lazy': lazy})
++        print('lazy heap measurements: ' + json.dumps(measured))
++
++    def test_execute_faults_bypass_the_heap_hook(self):
++        for setting in (0, 1):
++            with self.subTest(setting=setting):
++                self.run_case(setting, execute=True)
++
++    def test_recorder_commits_payload_before_taking_its_log_lock(self):
++        for setting in (0, 1):
++            with self.subTest(setting=setting):
++                env = dict(os.environ, XC2_HEAP_LAZY=str(setting))
++                env.pop('XC2_APP_POOL', None)
++                run = subprocess.run([str(self.recorder)], env=env, capture_output=True, text=True, timeout=10)
++                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
++                self.assertIn('RECORDER PASS', run.stdout)
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tools/data/expected-xc2-jp-1.0.0.json b/tools/data/expected-xc2-jp-1.0.0.json
+index 7ef31f0..406b3a1 100644
+--- a/tools/data/expected-xc2-jp-1.0.0.json
++++ b/tools/data/expected-xc2-jp-1.0.0.json
+@@ -1,14 +1,14 @@
+-{
+-  "_comment": "Xenoblade 2 JP base game 1.0.0 (0100F3400332C000), ExeFS of the base Program NCA. The installer checks the player's base file against these before it builds from the 3.0.0 update.",
+-  "title_id": "0100F3400332C000",
+-  "base_title_id": "0100F3400332C000",
+-  "version": 0,
+-  "display_version": "1.0.0",
+-  "exefs_sha256": {
+-    "main": "4b403b3009b6f049e0d69eced7b1d99c71e6a4e65292616cdc381ab1a70c028d",
+-    "main.npdm": "5f434e4da9ef9e87b06c3d1f18090c76fc522b38897df271f678f331522e9a6b",
+-    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
+-    "sdk": "bbe0ce6e6803d2793165733f1667ebc6eb204ca7d54adb2c8030e4542d22a52c",
+-    "subsdk0": "6d5a18e3bdd5a8e1fedd70b9213d3269425c3c8254055d423aecd98179107da4"
+-  }
++{
++  "_comment": "Xenoblade 2 JP base game 1.0.0 (0100F3400332C000), ExeFS of the base Program NCA. The installer checks the player's base file against these before it builds from the 3.0.0 update.",
++  "title_id": "0100F3400332C000",
++  "base_title_id": "0100F3400332C000",
++  "version": 0,
++  "display_version": "1.0.0",
++  "exefs_sha256": {
++    "main": "4b403b3009b6f049e0d69eced7b1d99c71e6a4e65292616cdc381ab1a70c028d",
++    "main.npdm": "5f434e4da9ef9e87b06c3d1f18090c76fc522b38897df271f678f331522e9a6b",
++    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
++    "sdk": "bbe0ce6e6803d2793165733f1667ebc6eb204ca7d54adb2c8030e4542d22a52c",
++    "subsdk0": "6d5a18e3bdd5a8e1fedd70b9213d3269425c3c8254055d423aecd98179107da4"
++  }
+ }
+\ No newline at end of file
+diff --git a/tools/data/expected-xc2-jp-3.0.0.json b/tools/data/expected-xc2-jp-3.0.0.json
+index 92f046c..1210085 100644
+--- a/tools/data/expected-xc2-jp-3.0.0.json
++++ b/tools/data/expected-xc2-jp-3.0.0.json
+@@ -1,19 +1,19 @@
+-{
+-  "_comment": "Xenoblade 2 JP 3.0.0 (base 0100F3400332C000 + update 0100F3400332C800 v983040), ExeFS taken from the update Program NCA. romfs is the BKTR merge of the base and update RomFS: the archive holds bf2.ard/bf2.arh plus stream/, the game's data lives inside bf2.ard. version is the installer's update name (installer/layout.py SUPPORTED); title_version the NSP's.",
+-  "title_id": "0100F3400332C800",
+-  "base_title_id": "0100F3400332C000",
+-  "version": "3.0.0",
+-  "display_version": "3.0.0",
+-  "exefs_sha256": {
+-    "main": "e91c0341ee8af52cc43f0123a08aa250549638473df20da6dac217276f63fd96",
+-    "main.npdm": "f2d09dddbda55f4d21d6fb08ce640cf53995d818b3f65019d2c250637cbf5ab8",
+-    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
+-    "sdk": "bbe0ce6e6803d2793165733f1667ebc6eb204ca7d54adb2c8030e4542d22a52c",
+-    "subsdk0": "6d5a18e3bdd5a8e1fedd70b9213d3269425c3c8254055d423aecd98179107da4"
+-  },
+-  "romfs": {
+-    "size": 14027333364,
+-    "sha256": "d4a66c8301bce786e01cd4f33ff170bc43de141ba62554d01acb71e8f5cba08e"
+-  },
+-  "title_version": 983040
++{
++  "_comment": "Xenoblade 2 JP 3.0.0 (base 0100F3400332C000 + update 0100F3400332C800 v983040), ExeFS taken from the update Program NCA. romfs is the BKTR merge of the base and update RomFS: the archive holds bf2.ard/bf2.arh plus stream/, the game's data lives inside bf2.ard. version is the installer's update name (installer/layout.py SUPPORTED); title_version the NSP's.",
++  "title_id": "0100F3400332C800",
++  "base_title_id": "0100F3400332C000",
++  "version": "3.0.0",
++  "display_version": "3.0.0",
++  "exefs_sha256": {
++    "main": "e91c0341ee8af52cc43f0123a08aa250549638473df20da6dac217276f63fd96",
++    "main.npdm": "f2d09dddbda55f4d21d6fb08ce640cf53995d818b3f65019d2c250637cbf5ab8",
++    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
++    "sdk": "bbe0ce6e6803d2793165733f1667ebc6eb204ca7d54adb2c8030e4542d22a52c",
++    "subsdk0": "6d5a18e3bdd5a8e1fedd70b9213d3269425c3c8254055d423aecd98179107da4"
++  },
++  "romfs": {
++    "size": 14027333364,
++    "sha256": "d4a66c8301bce786e01cd4f33ff170bc43de141ba62554d01acb71e8f5cba08e"
++  },
++  "title_version": 983040
+ }
+\ No newline at end of file

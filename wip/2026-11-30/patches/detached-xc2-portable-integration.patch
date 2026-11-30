@@ -1,0 +1,333 @@
+diff --git a/.github/workflows/python-tests.yml b/.github/workflows/python-tests.yml
+index 771bf18..25b892c 100644
+--- a/.github/workflows/python-tests.yml
++++ b/.github/workflows/python-tests.yml
+@@ -11,6 +11,20 @@ permissions:
+   contents: read
+ 
+ jobs:
++  isa:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++      - uses: actions/setup-python@v5
++        with:
++          python-version: "3.12"
++      - name: Install the assembler and disassemblers
++        run: |
++          sudo apt-get update
++          sudo apt-get install -y clang llvm binutils
++      - name: Check instruction auditing without running the fixtures
++        run: python tests/check_isa_test.py
++
+   check:
+     runs-on: ubuntu-latest
+     steps:
+@@ -22,7 +36,7 @@ jobs:
+       - name: Run the tests
+         run: |
+           failed=
+-          for t in build_game_metadata exefs_patches installer lift_cache mod_code prompts_text regions selfupdate; do
++          for t in build_game_metadata exefs_patches installer lift_cache mod_code package_build prompts_text regions selfupdate; do
+             echo "== tests/${t}_test.py"
+             python "tests/${t}_test.py" || failed="$failed $t"
+           done
+diff --git a/tests/check_isa_test.py b/tests/check_isa_test.py
+index b71e571..5b2515f 100644
+--- a/tests/check_isa_test.py
++++ b/tests/check_isa_test.py
+@@ -119,8 +119,10 @@ class InstructionLevelTest(unittest.TestCase):
+ 
+     def test_a_label_does_not_reach_into_the_next_object(self):
+         """plain.o's static function has no symbol and follows vpx_copy_avx2 of another object in the disassembly."""
+-        listing = ('140001000 <vpx_copy_avx2>:\n140001000: vmovdqu (%rax), %ymm0\n140001008: vpaddd %ymm0, %ymm1, %ymm2\n'
+-                   '140001010: vpaddd %ymm0, %ymm1, %ymm2\n140001020 <plain>:\n140001020: vaddps %ymm0, %ymm1, %ymm2\n')
++        listing = ('140001000 <vpx_copy_avx2>:\n140001000: c5 fe 6f 00 vmovdqu (%rax), %ymm0\n'
++                   '140001008: c5 f5 fe d0 vpaddd %ymm0, %ymm1, %ymm2\n'
++                   '140001010: c5 f5 fe d0 vpaddd %ymm0, %ymm1, %ymm2\n'
++                   '140001020 <plain>:\n140001020: c5 f4 58 d0 vaddps %ymm0, %ymm1, %ymm2\n')
+         with tempfile.TemporaryDirectory() as tmp:
+             path = Path(tmp) / 'fixture.map'
+             path.write_text('00001000 00000010    16         kernels.c.obj:(.text)\n'
+@@ -174,13 +176,30 @@ class InstructionLevelTest(unittest.TestCase):
+         for asm in ('vpternlogd $0,%xmm0,%xmm1,%xmm2', 'vpabsq %ymm0,%ymm1', 'vpsraq $3,%xmm0,%xmm1',
+                     'vaddps %xmm16,%xmm1,%xmm2', 'vaddps (%rax){1to4},%xmm1,%xmm2', 'vaddps %zmm0,%zmm1,%zmm2',
+                     'vmovdqu8 %ymm0,%ymm1', 'vpcmpeqd %xmm0,%xmm1,%k1', 'kmovw %k0,%eax',
+-                    '{vex} vpdpbusd %ymm0,%ymm1,%ymm2', 'adcx %rax,%rcx', 'adoxq %rax,%rcx'):
++                    '{vex} vpdpbusd %ymm0,%ymm1,%ymm2', '{evex} vaddps %ymm0,%ymm1,%ymm2',
++                    'adcx %rax,%rcx', 'adoxq %rax,%rcx'):
+             with self.subTest(asm=asm):
+                 self.assertEqual(classify(asm, 3), 'above')
+         for asm in ('vaesenc %xmm0,%xmm1,%xmm2', 'vpclmulqdq $0,%xmm0,%xmm1,%xmm2', 'sha256rnds2 %xmm0,%xmm1'):
+             with self.subTest(asm=asm):
+                 self.assertEqual(classify(asm, 3), 'optional')
+ 
++    def test_evex_without_disassembler_marker_and_wrapped_bytes(self):
++        # LLVM need not print GNU's {evex} marker. The instruction bytes disambiguate the two vaddps forms.
++        listing = '''0000000000000000 <plain>:
++   0: c5 f4 58 d0                   vaddps %ymm0,%ymm1,%ymm2
++   4: 62 f1 74 28 58 d0             vaddps %ymm0,%ymm1,%ymm2
++   a: 67 62 f1 74 28 58 90          vaddps 0x12345678(%eax),%ymm1,%ymm2
++  11: 78 56 34 12
++  15: c3                            retq
++'''
++        proc = mock.Mock(stdout=io.StringIO(listing), stderr=io.StringIO(''))
++        proc.wait.return_value = 0
++        with mock.patch.object(check_isa.subprocess, 'Popen', return_value=proc):
++            found, total = scan('objdump', Path('fixture.o'), 3)
++        self.assertEqual(total, 4)
++        self.assertEqual(dict(found[('plain', None)]), {('above', 'vaddps'): 2})
++
+     def test_runtime_audit_refuses_extensions_outside_the_levels(self):
+         """build_game.py check_runtime_isa: AES without a known CPU check stops the build, sha256.c's checked SHA does not."""
+         def audit(counts):
+@@ -214,13 +233,25 @@ requires_sse3:
+ requires_popcnt:
+     popcnt %rax, %rcx
+     ret
++.globl vex_v3
++vex_v3:
++    .byte 0xc5,0xf4,0x58,0xd0
++    ret
++.globl evex_above_v3
++evex_above_v3:
++    .byte 0x62,0xf1,0x74,0x28,0x58,0xd0
++    ret
+ ''')
+             subprocess.run([cc, '-c', '-target', 'x86_64-w64-windows-gnu', str(src), '-o', str(obj)],
+                            check=True, capture_output=True)
+-            baseline, count = scan(objdump, obj, 1)
+-            self.assertGreater(count, 0)
+-            self.assertEqual({fn for fn, _ in baseline}, {'requires_sse3', 'requires_popcnt'})
+-            self.assertEqual(dict(scan(objdump, obj, 2)[0]), {})
++            for decoder in sorted({objdump, shutil.which('objdump'), shutil.which('llvm-objdump')} - {None}):
++                with self.subTest(objdump=decoder):
++                    baseline, count = scan(decoder, obj, 1)
++                    self.assertEqual(count, 10)
++                    self.assertEqual({fn for fn, _ in baseline},
++                                     {'requires_sse3', 'requires_popcnt', 'vex_v3', 'evex_above_v3'})
++                    self.assertEqual({fn for fn, _ in scan(decoder, obj, 2)[0]}, {'vex_v3', 'evex_above_v3'})
++                    self.assertEqual({fn for fn, _ in scan(decoder, obj, 3)[0]}, {'evex_above_v3'})
+ 
+ 
+ if __name__ == '__main__':
+diff --git a/tests/package_build_test.py b/tests/package_build_test.py
+index e3049d7..b9a7bfd 100644
+--- a/tests/package_build_test.py
++++ b/tests/package_build_test.py
+@@ -1,10 +1,12 @@
+ """Exercise portable packaging without game data or a Windows toolchain."""
+ import importlib.util
++import os
+ from pathlib import Path
+ import subprocess
+ import sys
+ import tempfile
+ import unittest
++from unittest import mock
+ 
+ ROOT = Path(__file__).resolve().parents[1]
+ SCRIPT = ROOT / 'tools' / 'package_build.py'
+@@ -14,6 +16,32 @@ spec.loader.exec_module(pkg)
+ 
+ 
+ class PortableTest(unittest.TestCase):
++    def test_font_source_overlap_is_refused_before_copying(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            root = Path(tmp)
++            build, extracted, xlate = [root / n for n in ('compiled', 'extracted', 'translator')]
++            fonts = extracted.parent / 'firmware' / 'shared-fonts'
++            for directory in (build, extracted / 'exefs', xlate, fonts):
++                directory.mkdir(parents=True)
++            for name in (f'xc2{pkg.EXE}', 'romfs-index.bin', *pkg.DLLS):
++                (build / name).write_bytes(b'fixture')
++            translator = xlate / f'xc2_xlate{pkg.EXE}'
++            translator.write_bytes(b'fixture')
++            (fonts / 'font.bin').write_bytes(b'font fixture')
++            before = sorted(p.relative_to(root) for p in root.rglob('*'))
++            for unsafe in (fonts.parent, fonts, fonts / 'nested'):
++                with self.subTest(output=unsafe):
++                    argv = [str(SCRIPT), '--build', str(build), '--extracted', str(extracted),
++                            '--xlate', str(translator), '--out', str(unsafe)]
++                    # A broken guard must fail this test without starting a recursive self-copy.
++                    with mock.patch.object(sys, 'argv', argv), \
++                            mock.patch.object(pkg, 'copy', side_effect=AssertionError('copy started')) as copy:
++                        with self.assertRaisesRegex(SystemExit, 'overlap'):
++                            pkg.main()
++                        copy.assert_not_called()
++                    self.assertEqual(sorted(p.relative_to(root) for p in root.rglob('*')), before)
++                    self.assertEqual((fonts / 'font.bin').read_bytes(), b'font fixture')
++
+     def test_minimal_xc2_and_optional_files(self):
+         with tempfile.TemporaryDirectory() as tmp:
+             root = Path(tmp)
+@@ -32,6 +60,8 @@ class PortableTest(unittest.TestCase):
+             self.assertTrue((out / 'exefs' / 'main').is_file())
+             self.assertTrue((out / 'profile').is_dir())
+             self.assertFalse((out / 'shared-fonts').exists())
++            self.assertFalse((out / 'aoc').exists())
++            self.assertFalse((out / 'prompts').exists())
+             for name in pkg.OPTIONAL_DLLS:
+                 self.assertEqual((out / name).read_bytes(), b'fixture')
+             fonts = extracted.parent / 'firmware' / 'shared-fonts'
+@@ -39,16 +69,49 @@ class PortableTest(unittest.TestCase):
+             (fonts / 'font.bin').write_bytes(b'optional font fixture')
+             (build / 'romfs-patches').mkdir()
+             (build / 'romfs-patches' / 'patch.bin').write_bytes(b'optional patch fixture')
++            (extracted / 'aoc' / '99').mkdir(parents=True)
++            (extracted / 'aoc' / '99' / 'voice.marker').write_bytes(b'add-on fixture')
++            (build / 'prompts').mkdir()
++            (build / 'prompts' / 'manifest.tsv').write_bytes(b'prompt manifest fixture')
++            (build / 'prompts' / 'xbox' / 'menu').mkdir(parents=True)
++            (build / 'prompts' / 'xbox' / 'menu' / 'button.marker').write_bytes(b'prompt image fixture')
+             result = subprocess.run(cmd, capture_output=True, text=True)
+             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+             self.assertEqual((out / 'shared-fonts' / 'font.bin').read_bytes(), b'optional font fixture')
+             self.assertEqual((out / 'romfs-patches' / 'patch.bin').read_bytes(), b'optional patch fixture')
++            self.assertEqual((out / 'aoc' / '99' / 'voice.marker').read_bytes(), b'add-on fixture')
++            self.assertEqual((out / 'prompts' / 'manifest.tsv').read_bytes(), b'prompt manifest fixture')
++            self.assertEqual((out / 'prompts' / 'xbox' / 'menu' / 'button.marker').read_bytes(), b'prompt image fixture')
+             # A source nested in the output or the reverse must fail before copying.
+             for unsafe in (build, build / 'nested', root):
+                 result = subprocess.run(cmd[:-1] + [str(unsafe)], capture_output=True, text=True)
+                 self.assertNotEqual(result.returncode, 0)
+                 self.assertIn('overlap', result.stderr)
+ 
++    def test_unicode_paths_with_legacy_and_utf8_output(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            root = Path(tmp) / '게임 日本語'
++            build, extracted, xlate = [root / n for n in ('compiled', 'extracted', 'translator')]
++            for directory in (build, extracted / 'exefs', xlate):
++                directory.mkdir(parents=True)
++            for name in (f'xc2{pkg.EXE}', 'romfs-index.bin', *pkg.DLLS):
++                (build / name).write_bytes(b'fixture')
++            (extracted / 'exefs' / 'main').write_bytes(b'game marker fixture')
++            translator = xlate / f'xc2_xlate{pkg.EXE}'
++            translator.write_bytes(b'translator fixture')
++            for encoding in ('cp1252', 'utf-8'):
++                with self.subTest(encoding=encoding):
++                    out = root / f'portable-{encoding}'
++                    cmd = [sys.executable, str(SCRIPT), '--build', str(build), '--extracted', str(extracted),
++                           '--xlate', str(translator), '--out', str(out)]
++                    env = dict(os.environ, PYTHONIOENCODING=f'{encoding}:strict')
++                    result = subprocess.run(cmd, capture_output=True, encoding=encoding, env=env)
++                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
++                    self.assertEqual((out / 'exefs' / 'main').read_bytes(), b'game marker fixture')
++                    self.assertTrue((out / 'profile').is_dir())
++                    shown = str(out.resolve()).encode(encoding, errors='backslashreplace').decode(encoding)
++                    self.assertIn(f'package_build: {shown}:', result.stdout)
++
+ 
+ if __name__ == '__main__':
+     unittest.main()
+diff --git a/tools/check_isa.py b/tools/check_isa.py
+index 8315128..41e952a 100644
+--- a/tools/check_isa.py
++++ b/tools/check_isa.py
+@@ -14,8 +14,9 @@ processor's CPUID, which stops at the first instruction that processor lacks.
+     python tools/check_isa.py build/v301-v2/xc2.exe [--level 2] [--objdump PATH] [--json OUT]
+ 
+ Reads the disassembly of GNU objdump or llvm-objdump (AT&T syntax) as it streams. Standard library only.
+-Level 1 additionally checks the SSE3, SSSE3, SSE4 and scalar additions listed in ABOVE_BASELINE. This mnemonic-based
+-audit is not an exhaustive CPUID decoder or proof that dispatch guards work; combine it with older-CPU execution.
++Level 1 additionally checks the SSE3, SSSE3, SSE4 and scalar additions listed in ABOVE_BASELINE. Mnemonics, operands
++and encoding prefixes are not an exhaustive CPUID decoder or proof that dispatch guards work; combine this audit
++with older-CPU execution.
+ """
+ import argparse
+ import bisect
+@@ -75,7 +76,10 @@ V3_VECTOR = re.compile(r"""v(?:
+   | ph(?:add|sub)(?:[wd]|sw) | phminposuw | mpsadbw | ptest
+ )""", re.X)
+ FUNC = re.compile(r'^([0-9a-f]+) <(.+)>:$')
+-INSN = re.compile(r'^\s*([0-9a-f]+):\s+(.*)$')
++INSN = re.compile(r'^\s*([0-9a-f]+):\s+((?:[0-9a-f]{2}\s+)+)(.*)$')
++# Address-size and segment overrides can precede an EVEX prefix. In 64-bit code 0x62 introduces EVEX,
++# whose instructions need extensions beyond v3 even when they use only the low XMM or YMM registers.
++LEGACY_PREFIX_BYTES = {0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65, 0x66, 0x67, 0xf0, 0xf2, 0xf3}
+ 
+ # Function name pattern -> the check that keeps it off processors without the instructions
+ DISPATCHED = [
+@@ -169,9 +173,12 @@ def find_objdump(hint):
+     return str(msys) if msys.is_file() else None
+ 
+ 
+-def classify(text, level):
++def classify(text, level, encoding=b''):
+     """'above' (outside the level), 'optional' (an extension outside both levels) or None for one instruction."""
+     words = text.split()
++    opcode = next((b for b in encoding if b not in LEGACY_PREFIX_BYTES), None)
++    if opcode == 0x62 or '{evex}' in words:
++        return 'above'
+     while words and (words[0] in PREFIXES or words[0].startswith('{')):
+         words = words[1:]
+     if not words:
+@@ -253,7 +260,7 @@ def scan(objdump, path, level, link_map=None):
+     count. With link_map each instruction is also attributed to the object file it came from. A label names the code
+     after it only inside its own object: a static function that follows another object's function without a symbol of
+     its own is '?', so it cannot pass as that function (DISPATCHED excuses by name)."""
+-    proc = subprocess.Popen([objdump, '-d', '--no-show-raw-insn', str(path)], stdout=subprocess.PIPE,
++    proc = subprocess.Popen([objdump, '-d', str(path)], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, errors='replace', bufsize=1 << 20)
+     found = collections.defaultdict(collections.Counter)
+     func, func_obj, total = '?', None, 0
+@@ -266,9 +273,11 @@ def scan(objdump, path, level, link_map=None):
+         m = INSN.match(line)
+         if not m:
+             continue
++        text = m.group(3).strip()
++        if not text:   # GNU objdump wraps the remaining bytes of long instructions onto a second line.
++            continue
+         total += 1
+-        text = m.group(2)
+-        kind = classify(text, level)
++        kind = classify(text, level, bytes.fromhex(m.group(2)))
+         if kind:
+             words = [w for w in text.split() if w not in PREFIXES and not w.startswith('{')]
+             obj = link_map.object_at(int(m.group(1), 16)) if link_map else None
+diff --git a/tools/package_build.py b/tools/package_build.py
+index 6fecf74..510dbea 100644
+--- a/tools/package_build.py
++++ b/tools/package_build.py
+@@ -1,9 +1,10 @@
+ """Package a built xc2.exe into a folder that runs from anywhere: build/<version>-portable by default.
+ 
+ The folder holds the exe, its DLLs, the shader translator (NativeAOT: no .NET), the RomFS index and patches, the
+-extracted ExeFS (the game code the exe loads), the shared fonts, the prepared shader and pipeline files. There is
+-no config file: xc2.exe finds the exefs, romfs, profile and shared-fonts folders next to itself. Without --with-romfs
+-the 16 GB RomFS image stays out; copy build/extracted/<version>/romfs/romfs.bin to <folder>/romfs/ or set XC2_ROMFS
++extracted ExeFS (the game code the exe loads), any extracted add-on content, the shared fonts, prepared button prompts,
++and the prepared shader and pipeline files. There is no config file: xc2.exe finds the asset folders next to itself.
++Without --with-romfs the 16 GB RomFS image stays out; copy build/extracted/<version>/romfs/romfs.bin to
++<folder>/romfs/ or set XC2_ROMFS
+ (a path, relative ones to the exe's folder).
+ 
+ The folder contains game code and data derived from the game: for your own machines only, never publish or share it.
+@@ -79,6 +80,8 @@ def main():
+     # A destination inside a copied tree makes copy_tree copy its own output. A parent destination could overwrite
+     # source files. Refuse both before writing anything.
+     sources = (build, a.extracted.resolve(), a.xlate.resolve().parent)
++    if fonts.is_dir():
++        sources += (fonts.resolve(),)
+     if any(out == src or out in src.parents or src in out.parents for src in sources):
+         sys.exit('package_build: --out must not overlap a source directory')
+     if not str(out).startswith(str(ROOT / 'build')) and not str(out).startswith(str(ROOT / 'generated')):
+@@ -101,8 +104,9 @@ def main():
+         else:
+             print(f'package_build: {f} not in {build}, skipped')
+     n = copy_tree(exefs, out / 'exefs')
+-    # XC2 has no RomFS frame-rate patches. Firmware fonts are needed only for Chinese and Korean text.
+-    for src, name in ((build / 'romfs-patches', 'romfs-patches'), (fonts, 'shared-fonts')):
++    # Keep optional assets in the same relative locations the runtime uses.
++    for src, name in ((build / 'romfs-patches', 'romfs-patches'), (fonts, 'shared-fonts'),
++                      (a.extracted.resolve() / 'aoc', 'aoc'), (build / 'prompts', 'prompts')):
+         if src.is_dir():
+             n += copy_tree(src, out / name)
+     if not a.no_shader_cache and (build / 'shader-cache').is_dir():
+@@ -117,4 +121,6 @@ def main():
+ 
+ 
+ if __name__ == '__main__':
++    # A redirected Windows console may use a code page that cannot represent the paths being packaged.
++    sys.stdout.reconfigure(errors='backslashreplace')
+     main()

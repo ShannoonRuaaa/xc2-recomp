@@ -1,0 +1,7 @@
+{
+  "patches_checked": 31,
+  "all_patch_checksums_match": true,
+  "all_patches_apply_to_documented_base": true,
+  "private_content_review": "Passed path, generated-content and credential checks; no private data values logged.",
+  "scope": "Source backup integrity only; historical feature/gameplay tests were not rerun."
+}

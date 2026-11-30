@@ -1,0 +1,440 @@
+diff --git a/.github/workflows/shadow-capture-tests.yml b/.github/workflows/shadow-capture-tests.yml
+index d99a1bb..7690153 100644
+--- a/.github/workflows/shadow-capture-tests.yml
++++ b/.github/workflows/shadow-capture-tests.yml
+@@ -39,3 +39,8 @@ jobs:
+           CC: clang
+           XC2_TEST_REQUIRE_DEPS: "1"
+         run: python tests/shadow_capture_lifetime_test.py
++      - name: Check bounded CPU snapshot reuse without a GPU or game files
++        env:
++          CC: clang
++          XC2_TEST_REQUIRE_DEPS: "1"
++        run: python tests/snapshot_cache_test.py
+diff --git a/docs/snapshot-memory.md b/docs/snapshot-memory.md
+new file mode 100644
+index 0000000..698f54c
+--- /dev/null
++++ b/docs/snapshot-memory.md
+@@ -0,0 +1,30 @@
++# Bounded shadow snapshot reuse
++
++The copy-based GPU memory path records CPU snapshots until GPU writes finish. These snapshots already use
++power-of-two malloc buffers to avoid allocating and faulting fresh pages for every submission. Previously,
++released buffers stayed in the free lists indefinitely, retaining the sum of every size class's high-water mark.
++
++`runtime/vk_memory.c` `snap_release` now keeps at most 32 idle buffers and 16 MiB of their rounded allocations,
++including the 16-byte headers. Overflow goes back to the C allocator. This does not limit active snapshots, discard
++pending GPU writes or change their contents. `snap_alloc` subtracts checked-out buffers from the idle accounting;
++`vk_mem_shutdown` drains the cache after releasing pending snapshots. The existing mutex protects this accounting.
++
++This applies the bounded-reuse approach in TotK Recomp's `runtime/vk_memory.c` `chunk_new` / `snap_free`, commit
++[`33d3645`](https://github.com/valentderah/totk-pc-recomp/commit/33d3645d9054e5df5c51b908b35b2a804df44512).
++TotK's buffers use Vulkan staging allocations; these XC2 buffers use malloc. This is an independent implementation
++of the policy, and its limits are an initial bounded default rather than a measured optimum for XC2 gameplay.
++
++The policy has no GPU-vendor, Vulkan-extension, CPU instruction-set or operating-system dependency. Tests include
++the complete production implementation with counted real malloc/free calls and synthetic snapshot contents; they
++require Vulkan/VMA headers to compile but create no device. They pass locally on Windows; the Linux CI workflow
++includes them with required dependencies. Passing on one host does not establish that every Windows PC can run XC2: its existing native CPU, OS,
++graphics and game-memory requirements still apply.
++
++In a local CPU fixture that allocates then releases 24 one-MiB snapshots, requested malloc storage retained by the
++cache falls from 25,166,208 to 15,728,880 bytes. A released oversized block leaves no cached storage. One warm buffer
++is reused for 100 more cycles without another malloc. The same fixture covers mixed classes, the block-count cap,
++active snapshots above the cache limit and full shutdown with a pending snapshot.
++
++These are allocator-retention measurements, not process working-set or gameplay results. A C allocator may retain
++freed pages internally. Workloads needing more than the cache budget can allocate again on later submissions;
++native scene tests must measure frame times and process commit before claiming an overall performance gain.
+diff --git a/runtime/vk_memory.c b/runtime/vk_memory.c
+index 888e645..dedbc08 100644
+--- a/runtime/vk_memory.c
++++ b/runtime/vk_memory.c
+@@ -989,16 +989,27 @@ static void shadow_overlay(uint64_t addr, uint64_t size, uint8_t *snap);
+ // Diff write-back snapshots come from size classes of powers of two that are kept for reuse: a fresh malloc of the
+ // bound range (about 2.5 MiB a frame on the Deck, many blocks over glibc's mmap threshold) page-faulted on every first
+ // write, 7 % of the asynchronous replay thread. A block's class is in the 16 bytes before it.
++// Bound idle retention as TotK Recomp's vk_memory.c chunk_new/snap_free does for its GPU merge buffers. Ours are
++// CPU malloc blocks: the byte limit includes rounded capacity and headers, and never applies to active snapshots.
+ #define SNAP_CLASSES 40
++#define SNAP_CACHE_BYTES (16ull << 20)
++#define SNAP_CACHE_BLOCKS 32
+ static void *snap_free_list[SNAP_CLASSES];
++static uint64_t snap_cached_bytes;
++static unsigned snap_cached_blocks;
+ static PlatMutex snap_lock = PLAT_MUTEX_INIT;
+ static uint8_t *snap_alloc(uint64_t size) {
++    if (size > (1ull << (SNAP_CLASSES - 1))) return NULL;
+     int k = 4;
+     while ((1ull << k) < size) k++;
+     if (k >= SNAP_CLASSES) return NULL;
+     plat_mutex_lock(&snap_lock);
+     void *b = snap_free_list[k];
+-    if (b) snap_free_list[k] = *(void **)((uint8_t *)b + 16);   // the link is in the data (snap_release)
++    if (b) {
++        snap_free_list[k] = *(void **)((uint8_t *)b + 16);   // the link is in the data (snap_release)
++        snap_cached_bytes -= (1ull << k) + 16;
++        snap_cached_blocks--;
++    }
+     plat_mutex_unlock(&snap_lock);
+     if (!b) {
+         if (!(b = malloc((1ull << k) + 16))) return NULL;
+@@ -1010,11 +1021,34 @@ static void snap_release(uint8_t *p) {
+     if (!p) return;
+     void *b = p - 16;
+     int k = *(int *)b;
++    uint64_t bytes = (1ull << k) + 16;
+     plat_mutex_lock(&snap_lock);
++    // Only idle blocks count against this cache. Pending GPU work always keeps its snapshot until completion.
++    if (bytes > SNAP_CACHE_BYTES - snap_cached_bytes || snap_cached_blocks >= SNAP_CACHE_BLOCKS) {
++        plat_mutex_unlock(&snap_lock);
++        free(b);
++        return;
++    }
+     *(void **)p = snap_free_list[k];   // the link lives in the block's data: the class header stays
+     snap_free_list[k] = p - 16;
++    snap_cached_bytes += bytes;
++    snap_cached_blocks++;
+     plat_mutex_unlock(&snap_lock);
+ }
++// Device work and pending snapshots have been drained by vk_mem_shutdown. Detach under the mutex, free outside it.
++static void snap_clear(void) {
++    void *lists[SNAP_CLASSES];
++    plat_mutex_lock(&snap_lock);
++    memcpy(lists, snap_free_list, sizeof lists);
++    memset(snap_free_list, 0, sizeof snap_free_list);
++    snap_cached_bytes = snap_cached_blocks = 0;
++    plat_mutex_unlock(&snap_lock);
++    for (int k = 0; k < SNAP_CLASSES; k++)
++        for (void *p = lists[k], *next; p; p = next) {
++            next = *(void **)((uint8_t *)p + 16);
++            free(p);
++        }
++}
+ static void sapl_prune(void);
+ static uint64_t s_pend_n, s_pend_bytes, s_pend_max, s_skip_bytes, s_wb_n, s_cpu_pages, s_clob_bytes, s_wb_skipped;
+ #define S_TOP 6
+@@ -3014,6 +3048,7 @@ void vk_mem_shutdown(void) {
+     nstouch = nspend = nsdone = 0;   // shadows too, and the write-backs a capture may predate
+     s_live_n = s_live_bytes = 0;
+     plat_mutex_unlock(&shadow_lock);
++    snap_clear();   // after releasing pending snapshots, which can populate the cache
+     for (int i = 0; i < nretiring; i++) destroy_rec(c, retiring[i]);   // finalized ones whose callback never ran
+     nretiring = 0;
+     __atomic_add_fetch(&pool_gen, 1, __ATOMIC_RELEASE);
+diff --git a/tests/snapshot_cache_fixture.c b/tests/snapshot_cache_fixture.c
+new file mode 100644
+index 0000000..2426ad3
+--- /dev/null
++++ b/tests/snapshot_cache_fixture.c
+@@ -0,0 +1,139 @@
++// Exercise the production CPU snapshot allocator. Count its live malloc bytes,
++// including rounded capacity and the production header, without a Vulkan device.
++#include <stddef.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++static size_t fixture_live_bytes, fixture_live_blocks, fixture_allocations;
++static int fail_next;
++typedef union { max_align_t alignment; size_t bytes; } Allocation;
++static void *counted_malloc(size_t n) {
++    if (fail_next) { fail_next = 0; return NULL; }
++    Allocation *p = malloc(sizeof *p + n);
++    if (!p) return NULL;
++    p->bytes = n;
++    fixture_live_bytes += n;
++    fixture_live_blocks++;
++    fixture_allocations++;
++    return p + 1;
++}
++static void counted_free(void *p) {
++    if (!p) return;
++    Allocation *a = (Allocation *)p - 1;
++    fixture_live_bytes -= a->bytes;
++    fixture_live_blocks--;
++    free(a);
++}
++#define malloc counted_malloc
++#define free counted_free
++#include "../runtime/vk_memory.c"
++#undef malloc
++#undef free
++
++_Noreturn void fixture_unexpected(void) { exit(91); }
++int callcap_level;
++unsigned rt_trace;
++volatile int vk_capture_on;
++static VkCtx fixture_context;
++VkCtx *vk_ctx(void) { return &fixture_context; }
++void vk_queue_lock(void) {}
++void vk_queue_unlock(void) {}
++VKAPI_ATTR VkResult VKAPI_CALL vkDeviceWaitIdle(VkDevice device) { (void)device; return VK_SUCCESS; }
++void vk_texture_shutdown(void) {}
++void plat_rmutex_lock(PlatRMutex *p) { (void)p; }
++void plat_rmutex_unlock(PlatRMutex *p) { (void)p; }
++void plat_once(PlatOnce *o, void (*fn)(void *), void *arg) { (void)fn; (void)arg; o->state = 1; }
++_Noreturn void rt_fatal(const char *format, ...) { (void)format; exit(90); }
++void rt_log(const char *format, ...) { (void)format; }
++// These tests run serially; production retains the same cache mutex as before.
++void plat_mutex_lock(PlatMutex *p) { (void)p; }
++void plat_mutex_unlock(PlatMutex *p) { (void)p; }
++static void check(int ok, const char *message) {
++    if (!ok) {
++        fprintf(stderr, "%s (live=%zu bytes, %zu blocks, fixture_allocations=%zu)\n",
++                message, fixture_live_bytes, fixture_live_blocks, fixture_allocations);
++        exit(42);
++    }
++}
++static uint8_t *take(size_t n, int tag) {
++    uint8_t *p = snap_alloc(n);
++    check(p != NULL, "snapshot allocation failed");
++    memset(p, tag, n);
++    return p;
++}
++int main(int argc, char **argv) {
++    if (argc != 2) return 2;
++    const size_t mib = 1u << 20;
++    uint8_t *p[80];
++    if (!strcmp(argv[1], "burst")) {
++        for (int i = 0; i < 24; i++) p[i] = take(mib, i);
++        for (int i = 0; i < 24; i++) snap_release(p[i]);
++        check(fixture_live_bytes <= 16 * mib, "idle byte budget exceeded");
++    } else if (!strcmp(argv[1], "small")) {
++        for (int i = 0; i < 80; i++) p[i] = take(16, i);
++        for (int i = 0; i < 80; i++) snap_release(p[i]);
++        check(fixture_live_blocks <= 32, "idle block count exceeded");
++    } else if (!strcmp(argv[1], "oversized")) {
++        snap_release(take(16 * mib + 1, 7));
++        check(fixture_live_bytes == 0, "oversized idle buffer retained");
++    } else if (!strcmp(argv[1], "mixed")) {
++        for (int i = 0; i < 80; i++) p[i] = take(1u << (4 + i % 17), i);
++        for (int i = 0; i < 80; i++) snap_release(p[i]);
++        check(fixture_live_bytes <= 16 * mib && fixture_live_blocks <= 32, "mixed cache exceeds budget");
++    } else if (!strcmp(argv[1], "reuse")) {
++        p[0] = take(mib, 1);
++        snap_release(p[0]);
++        for (int i = 0; i < 100; i++) {
++            p[1] = take(mib, 2);
++            check(p[1] == p[0], "warm block was not reused");
++            snap_release(p[1]);
++        }
++        check(fixture_allocations == 1, "warm reuse allocates again");
++    } else if (!strcmp(argv[1], "active")) {
++        // A cache budget must never discard or reject snapshots still in use.
++        for (int i = 0; i < 24; i++) p[i] = take(mib, i);
++        for (int i = 0; i < 24; i++)
++            check(p[i][0] == i && p[i][mib - 1] == i, "active snapshot changed");
++        check(fixture_live_bytes > 16 * mib, "active snapshots were limited");
++    } else if (!strcmp(argv[1], "drain")) {
++        snap_release(take(mib, 5));
++        SRange pending = {.snap = take(mib, 7)};
++        spend = &pending;
++        nspend = 1;
++        vk_mem_shutdown();
++        check(fixture_live_bytes == 0 && fixture_live_blocks == 0, "shutdown retained idle or pending snapshots");
++#ifdef SNAP_CACHE_BYTES
++        snap_clear();
++        check(fixture_live_bytes == 0 && fixture_live_blocks == 0, "cache not drained");
++        snap_clear();
++        snap_release(take(mib, 6));
++        check(fixture_live_bytes == mib + 16, "cache cannot be reused after drain");
++        snap_clear();
++        check(fixture_live_bytes == 0, "second drain leaked");
++#endif
++    } else if (!strcmp(argv[1], "invalid")) {
++        check(snap_alloc(UINT64_MAX) == NULL, "unrepresentable size accepted");
++    } else if (!strcmp(argv[1], "boundary")) {
++        snap_release(take(16 * mib, 8));
++        check(fixture_live_bytes == 0, "rounded capacity plus header exceeds byte budget");
++    } else if (!strcmp(argv[1], "checkout")) {
++        for (int i = 0; i < 15; i++) p[i] = take(mib, i);
++        for (int i = 0; i < 15; i++) snap_release(p[i]);
++        p[0] = take(mib, 4);
++        p[1] = take(mib / 2, 5);
++        snap_release(p[1]);
++        snap_release(p[0]);
++        check(fixture_live_blocks == 16 && fixture_live_bytes == 15 * mib + mib / 2 + 16 * 16,
++              "checked-out bytes did not make room for another class");
++    } else if (!strcmp(argv[1], "failure")) {
++        snap_release(take(16, 9));
++        fail_next = 1;
++        check(snap_alloc(mib) == NULL, "malloc failure was not propagated");
++        p[0] = take(16, 10);
++        check(fixture_allocations == 1, "failed allocation changed the existing cache");
++        snap_release(p[0]);
++    } else return 2;
++    printf("%s: retained %zu bytes in %zu blocks, %zu malloc calls\n",
++           argv[1], fixture_live_bytes, fixture_live_blocks, fixture_allocations);
++    return 0;
++}
+diff --git a/tests/snapshot_cache_test.py b/tests/snapshot_cache_test.py
+new file mode 100644
+index 0000000..20f38c1
+--- /dev/null
++++ b/tests/snapshot_cache_test.py
+@@ -0,0 +1,88 @@
++"""Bound idle CPU snapshot retention without a Vulkan device or game content."""
++import os
++import platform
++from pathlib import Path
++import re
++import shutil
++import subprocess
++import tempfile
++import unittest
++
++ROOT = Path(__file__).resolve().parents[1]
++
++
++class SnapshotCacheTest(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        def missing(message):
++            if os.environ.get('XC2_TEST_REQUIRE_DEPS') == '1':
++                raise AssertionError(message)
++            raise unittest.SkipTest(message)
++
++        if platform.machine().lower() not in ('amd64', 'x86_64'):
++            missing('x86-64 host required for the fail-fast service stubs')
++
++        default = 'C:/msys64/ucrt64/bin/clang.exe' if os.name == 'nt' else 'clang'
++        cls.cc = shutil.which(os.environ.get('CC', default))
++        if not cls.cc:
++            missing('Clang required')
++        cls.nm = shutil.which(str(Path(cls.cc).with_name('nm.exe' if os.name == 'nt' else 'nm')))
++        if not cls.nm:
++            cls.nm = shutil.which('nm')
++        if not cls.nm:
++            missing('nm required')
++        include = Path(cls.cc).parent.parent / 'include'
++        vma_env = os.environ.get('VMA_INCLUDE_DIR')
++        cls.vma = next((p for p in ([Path(vma_env)] if vma_env else []) +
++                       [include / 'vma', include, Path('/usr/include')]
++                        if (p / 'vk_mem_alloc.h').is_file()), None)
++        if cls.vma is None:
++            missing('Vulkan Memory Allocator headers required')
++        vk_env = os.environ.get('VULKAN_INCLUDE_DIR')
++        vulkan = next((p for p in ([Path(vk_env)] if vk_env else []) +
++                       [include, Path('/usr/include')]
++                       if (p / 'vulkan/vulkan.h').is_file()), None)
++        if vulkan is None:
++            missing('Vulkan headers required')
++        build = ROOT / 'build'
++        build.mkdir(exist_ok=True)
++        cls.tmp = tempfile.TemporaryDirectory(prefix='snapshot-cache-', dir=build)
++        cls.addClassCleanup(cls.tmp.cleanup)
++        out = Path(cls.tmp.name)
++        obj, stub, exe = out / 'fixture.o', out / 'unused.s', out / 'fixture.exe'
++        cmd = [cls.cc, '-std=gnu17', '-O2', '-ffunction-sections', '-fdata-sections',
++               '-fno-asynchronous-unwind-tables', '-fno-unwind-tables',
++               '-I', str(ROOT / 'runtime'), '-I', str(cls.vma), '-I', str(vulkan), '-c',
++               str(ROOT / 'tests/snapshot_cache_fixture.c'), '-o', str(obj)]
++        built = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
++        if built.returncode:
++            raise AssertionError(built.stdout + built.stderr)
++        symbols = subprocess.run([cls.nm, '-u', str(obj)], capture_output=True,
++                                 text=True, check=True).stdout
++        # The whole translation unit also references services on branches this
++        # fixture does not use. On x86-64, fail-fast assembly stubs satisfy those
++        # symbols without linking a real device or duplicating runtime functions.
++        names = [line.split()[-1] for line in symbols.splitlines() if line.split()]
++        services = [n for n in names if re.match(
++            r'^(?:vk|vma|rc_vk|cfg_|perf_|mem_|plat_|kern_|callcap_|nvn_flush_stats$|rt_knob$)', n)]
++        assembly = '.text\n' + ''.join(
++            f'.globl {name}\n{name}:\n jmp fixture_unexpected\n' for name in services)
++        if os.name != 'nt':
++            assembly += '.section .note.GNU-stack,\"\",@progbits\n'
++        stub.write_text(assembly, encoding='utf-8')
++        built = subprocess.run([cls.cc, str(obj), str(stub), '-Wl,--gc-sections', '-o', str(exe)],
++                               capture_output=True, text=True, timeout=60)
++        if built.returncode:
++            raise AssertionError(built.stdout + built.stderr)
++        cls.exe = exe
++
++    def test_bounded_reuse(self):
++        for mode in ('burst', 'small', 'oversized', 'mixed', 'reuse', 'active', 'drain', 'invalid',
++                     'boundary', 'checkout', 'failure'):
++            with self.subTest(mode=mode):
++                run = subprocess.run([str(self.exe), mode], capture_output=True, text=True, timeout=10)
++                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tools/data/expected-xc2-jp-1.0.0.json b/tools/data/expected-xc2-jp-1.0.0.json
+index 7ef31f0..406b3a1 100644
+--- a/tools/data/expected-xc2-jp-1.0.0.json
++++ b/tools/data/expected-xc2-jp-1.0.0.json
+@@ -1,14 +1,14 @@
+-{
+-  "_comment": "Xenoblade 2 JP base game 1.0.0 (0100F3400332C000), ExeFS of the base Program NCA. The installer checks the player's base file against these before it builds from the 3.0.0 update.",
+-  "title_id": "0100F3400332C000",
+-  "base_title_id": "0100F3400332C000",
+-  "version": 0,
+-  "display_version": "1.0.0",
+-  "exefs_sha256": {
+-    "main": "4b403b3009b6f049e0d69eced7b1d99c71e6a4e65292616cdc381ab1a70c028d",
+-    "main.npdm": "5f434e4da9ef9e87b06c3d1f18090c76fc522b38897df271f678f331522e9a6b",
+-    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
+-    "sdk": "bbe0ce6e6803d2793165733f1667ebc6eb204ca7d54adb2c8030e4542d22a52c",
+-    "subsdk0": "6d5a18e3bdd5a8e1fedd70b9213d3269425c3c8254055d423aecd98179107da4"
+-  }
++{
++  "_comment": "Xenoblade 2 JP base game 1.0.0 (0100F3400332C000), ExeFS of the base Program NCA. The installer checks the player's base file against these before it builds from the 3.0.0 update.",
++  "title_id": "0100F3400332C000",
++  "base_title_id": "0100F3400332C000",
++  "version": 0,
++  "display_version": "1.0.0",
++  "exefs_sha256": {
++    "main": "4b403b3009b6f049e0d69eced7b1d99c71e6a4e65292616cdc381ab1a70c028d",
++    "main.npdm": "5f434e4da9ef9e87b06c3d1f18090c76fc522b38897df271f678f331522e9a6b",
++    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
++    "sdk": "bbe0ce6e6803d2793165733f1667ebc6eb204ca7d54adb2c8030e4542d22a52c",
++    "subsdk0": "6d5a18e3bdd5a8e1fedd70b9213d3269425c3c8254055d423aecd98179107da4"
++  }
+ }
+\ No newline at end of file
+diff --git a/tools/data/expected-xc2-jp-3.0.0.json b/tools/data/expected-xc2-jp-3.0.0.json
+index 92f046c..1210085 100644
+--- a/tools/data/expected-xc2-jp-3.0.0.json
++++ b/tools/data/expected-xc2-jp-3.0.0.json
+@@ -1,19 +1,19 @@
+-{
+-  "_comment": "Xenoblade 2 JP 3.0.0 (base 0100F3400332C000 + update 0100F3400332C800 v983040), ExeFS taken from the update Program NCA. romfs is the BKTR merge of the base and update RomFS: the archive holds bf2.ard/bf2.arh plus stream/, the game's data lives inside bf2.ard. version is the installer's update name (installer/layout.py SUPPORTED); title_version the NSP's.",
+-  "title_id": "0100F3400332C800",
+-  "base_title_id": "0100F3400332C000",
+-  "version": "3.0.0",
+-  "display_version": "3.0.0",
+-  "exefs_sha256": {
+-    "main": "e91c0341ee8af52cc43f0123a08aa250549638473df20da6dac217276f63fd96",
+-    "main.npdm": "f2d09dddbda55f4d21d6fb08ce640cf53995d818b3f65019d2c250637cbf5ab8",
+-    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
+-    "sdk": "bbe0ce6e6803d2793165733f1667ebc6eb204ca7d54adb2c8030e4542d22a52c",
+-    "subsdk0": "6d5a18e3bdd5a8e1fedd70b9213d3269425c3c8254055d423aecd98179107da4"
+-  },
+-  "romfs": {
+-    "size": 14027333364,
+-    "sha256": "d4a66c8301bce786e01cd4f33ff170bc43de141ba62554d01acb71e8f5cba08e"
+-  },
+-  "title_version": 983040
++{
++  "_comment": "Xenoblade 2 JP 3.0.0 (base 0100F3400332C000 + update 0100F3400332C800 v983040), ExeFS taken from the update Program NCA. romfs is the BKTR merge of the base and update RomFS: the archive holds bf2.ard/bf2.arh plus stream/, the game's data lives inside bf2.ard. version is the installer's update name (installer/layout.py SUPPORTED); title_version the NSP's.",
++  "title_id": "0100F3400332C800",
++  "base_title_id": "0100F3400332C000",
++  "version": "3.0.0",
++  "display_version": "3.0.0",
++  "exefs_sha256": {
++    "main": "e91c0341ee8af52cc43f0123a08aa250549638473df20da6dac217276f63fd96",
++    "main.npdm": "f2d09dddbda55f4d21d6fb08ce640cf53995d818b3f65019d2c250637cbf5ab8",
++    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
++    "sdk": "bbe0ce6e6803d2793165733f1667ebc6eb204ca7d54adb2c8030e4542d22a52c",
++    "subsdk0": "6d5a18e3bdd5a8e1fedd70b9213d3269425c3c8254055d423aecd98179107da4"
++  },
++  "romfs": {
++    "size": 14027333364,
++    "sha256": "d4a66c8301bce786e01cd4f33ff170bc43de141ba62554d01acb71e8f5cba08e"
++  },
++  "title_version": 983040
+ }
+\ No newline at end of file

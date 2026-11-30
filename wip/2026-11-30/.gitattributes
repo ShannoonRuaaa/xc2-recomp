@@ -1,0 +1,2 @@
+# Preserve patch bytes, including the single-space context lines used by unified diffs.
+patches/*.patch -text whitespace=-blank-at-eol,-blank-at-eof

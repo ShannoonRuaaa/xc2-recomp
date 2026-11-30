@@ -1,0 +1,374 @@
+diff --git a/.github/workflows/python-tests.yml b/.github/workflows/python-tests.yml
+index 09bf939..5e0f6a0 100644
+--- a/.github/workflows/python-tests.yml
++++ b/.github/workflows/python-tests.yml
+@@ -51,7 +51,7 @@ jobs:
+       - name: Run the tests
+         run: |
+           failed=
+-          for t in build_game_metadata exefs_patches installer lift_cache mod_code package_build prompts_text regions selfupdate; do
++          for t in build_game_metadata build_game_translator exefs_patches installer lift_cache mod_code package_build prompts_text regions selfupdate; do
+             echo "== tests/${t}_test.py"
+             python "tests/${t}_test.py" || failed="$failed $t"
+           done
+diff --git a/tests/build_game_translator_test.py b/tests/build_game_translator_test.py
+new file mode 100644
+index 0000000..1a6fc2c
+--- /dev/null
++++ b/tests/build_game_translator_test.py
+@@ -0,0 +1,132 @@
++"""Keep translator validation and packaging on the same candidate, without game inputs."""
++from contextlib import redirect_stderr, redirect_stdout
++import io
++from pathlib import Path
++import sys
++import tempfile
++import unittest
++from unittest.mock import patch
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
++import build_game as b
++import build_xlate
++
++
++class TranslatorTest(unittest.TestCase):
++    def setUp(self):
++        self.temp = tempfile.TemporaryDirectory()
++        self.addCleanup(self.temp.cleanup)
++        self.root = Path(self.temp.name)
++        self.out = self.root / 'output'
++        self.out.mkdir()
++        (self.root / 'tools/vendor/ryujinx').mkdir(parents=True)
++        self.toolchain = self.root / 'toolchain/llvm/bin'
++        self.bundle = self.root / 'toolchain/bin'
++        for name, value in [('ROOT', self.root), ('TOOLCHAIN_BIN', self.toolchain), ('WIN', True)]:
++            p = patch.object(b, name, value)
++            p.start()
++            self.addCleanup(p.stop)
++        p = patch.object(build_xlate, 'identity', return_value='current')
++        p.start()
++        self.addCleanup(p.stop)
++
++    def binary(self, directory, identity, stem='xc2_xlate'):
++        directory.mkdir(parents=True, exist_ok=True)
++        (directory / f'{stem}.exe').write_bytes((identity or 'unstamped').encode())
++        if identity is not None:
++            (directory / f'{stem}.id').write_text(identity, encoding='ascii')
++
++    def install(self, allow_stale=False):
++        with redirect_stdout(io.StringIO()):
++            selected = b.check_translator(self.out, allow_stale)
++            b.copy_translator(self.out, selected)
++        return selected
++
++    def test_matching_task_local_survives_stale_toolchain(self):
++        self.binary(self.out, 'current')
++        self.binary(self.bundle, 'stale')
++        self.assertEqual(self.install(), (self.out, 'xc2_xlate'))
++        self.assertEqual((self.out / 'xc2_xlate.exe').read_bytes(), b'current')
++
++    def test_matching_task_local_survives_stale_checkout(self):
++        self.binary(self.out, 'current')
++        self.binary(self.root / 'build/xlate', 'stale')
++        self.install()
++        self.assertEqual(b.translator_id(self.out), 'current')
++
++    def test_stale_toolchain_is_rejected_before_copy(self):
++        for stem in ('xc2_xlate', 'xcx_xlate'):
++            with self.subTest(stem=stem):
++                self.binary(self.bundle, 'stale', stem)
++                with self.assertRaisesRegex(SystemExit, 'stale shader translator'):
++                    b.check_translator(self.out, False)
++                self.assertFalse((self.out / 'xc2_xlate.exe').exists())
++                (self.bundle / f'{stem}.exe').unlink()
++                (self.bundle / f'{stem}.id').unlink()
++
++    def test_allow_stale_installs_exact_warned_legacy_candidate(self):
++        self.binary(self.bundle, 'stale', 'xcx_xlate')
++        warning = io.StringIO()
++        with redirect_stderr(warning):
++            selected = self.install(True)
++        self.assertEqual(selected, (self.bundle, 'xcx_xlate'))
++        self.assertIn('stale shader translator', warning.getvalue())
++        self.assertEqual(b.translator_id(self.out), 'stale')
++        self.assertEqual((self.out / 'xc2_xlate.exe').read_bytes(), b'stale')
++
++    def test_orphan_checkout_identity_does_not_mask_toolchain(self):
++        orphan = self.root / 'build/xlate'
++        orphan.mkdir(parents=True)
++        (orphan / 'xc2_xlate.id').write_text('current', encoding='ascii')
++        self.binary(self.bundle, 'stale')
++        with self.assertRaisesRegex(SystemExit, 'stale shader translator'):
++            b.check_translator(self.out, False)
++
++    def test_matching_checkout_replaces_stale_task_translator(self):
++        self.binary(self.out, 'stale')
++        self.binary(self.root / 'build/xlate', 'current')
++        self.install()
++        self.assertEqual(b.translator_id(self.out), 'current')
++
++    def test_unstamped_bundle_does_not_inherit_old_identity(self):
++        self.binary(self.out, 'stale')
++        self.binary(self.bundle, None)
++        self.install()
++        self.assertFalse((self.out / 'xc2_xlate.id').exists())
++        self.assertEqual((self.out / 'xc2_xlate.exe').read_bytes(), b'unstamped')
++
++    def test_release_without_vendor_sources_keeps_bundled_translator(self):
++        (self.root / 'tools/vendor/ryujinx').rmdir()
++        self.binary(self.bundle, 'release', 'xcx_xlate')
++        self.install()
++        self.assertEqual(b.translator_id(self.out), 'release')
++
++    def test_linux_legacy_translator_uses_matching_identity(self):
++        self.bundle.mkdir(parents=True)
++        (self.bundle / 'xcx_xlate').write_bytes(b'linux translator')
++        (self.bundle / 'xcx_xlate.id').write_text('current', encoding='ascii')
++        with patch.object(b, 'WIN', False):
++            self.install()
++        self.assertEqual((self.out / 'xc2_xlate').read_bytes(), b'linux translator')
++        self.assertEqual(b.translator_id(self.out), 'current')
++
++    def test_ancestor_fallback_is_checked_and_copied(self):
++        project = self.root / 'parent-project'
++        self.out = project / 'build/output'
++        self.out.mkdir(parents=True)
++        fallback = project / 'build/xlate'
++        self.binary(fallback, 'current')
++        self.assertEqual(self.install(), (fallback, 'xc2_xlate'))
++        self.assertEqual(b.translator_id(self.out), 'current')
++
++    def test_checked_absence_does_not_select_new_unchecked_candidate(self):
++        selected = b.check_translator(self.out, False)
++        self.assertIsNone(selected)
++        self.binary(self.bundle, 'stale')
++        with redirect_stderr(io.StringIO()):
++            b.copy_translator(self.out, selected)
++        self.assertFalse((self.out / 'xc2_xlate.exe').exists())
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tools/build_game.py b/tools/build_game.py
+index a27cb0b..5e1e5d9 100644
+--- a/tools/build_game.py
++++ b/tools/build_game.py
+@@ -681,9 +681,9 @@ def link_objects(out, pairs):
+             shutil.copy2(theirs, dst)
+ 
+ 
+-def translator_id(d):
++def translator_id(d, stem='xc2_xlate'):
+     """The identity a built translator in directory d was stamped with, '' when it has none."""
+-    f = d / 'xc2_xlate.id'
++    f = d / f'{stem}.id'
+     return f.read_text(encoding='ascii').strip() if f.is_file() else ''
+ 
+ 
+@@ -698,52 +698,74 @@ def fallback_translator(exe_dir):
+     return None
+ 
+ 
++def translator_source(exe_dir):
++    """The (directory, stem) that copy_translator will install. Keep a task's translator built from these sources
++    ahead of either the checkout's default translator or the setup toolchain's bundled translator."""
++    suffix = '.exe' if WIN else ''
++    local = (exe_dir, 'xc2_xlate') if (exe_dir / f'xc2_xlate{suffix}').is_file() else None
++    if local and (ROOT / 'tools' / 'vendor' / 'ryujinx').is_dir():
++        from build_xlate import identity
++        if translator_id(exe_dir) == identity():
++            return local
++    dirs = [ROOT / 'build' / 'xlate', TOOLCHAIN_BIN and TOOLCHAIN_BIN.parent.parent / 'bin']
++    for d in dirs:
++        if d:
++            for stem in ('xc2_xlate', 'xcx_xlate'):
++                if (d / f'{stem}{suffix}').is_file():
++                    return d, stem
++    if local:
++        return local
++    fallback = fallback_translator(exe_dir)
++    return (fallback, 'xc2_xlate') if fallback else None
++
++
+ def check_translator(exe_dir, allow_stale):
+-    """Stops the build when the translator it will use was built from other sources than this checkout's: build/xlate's,
+-    or without one exe_dir's, or without either the one the runtime falls back to (fallback_translator), unless exe_dir
+-    already holds a matching one (a task build's own translator). A stale
+-    translator fails nothing: the runtime asks it for what the current sources implement and it silently leaves that
+-    out. One from before transform feedback left the feedback
+-    outputs out of the shaders, so nothing wrote the animated vertices of the hanging foliage in Uraya: those draws read
+-    the bone matrices sharing that scratch memory as positions and came out as long black spikes. Checkouts without the
+-    translator's sources (an unpacked release) have nothing to compare with."""
+-    src = ROOT / 'build' / 'xlate'
+-    used = src if translator_id(src) else exe_dir if translator_id(exe_dir) else fallback_translator(exe_dir)
+-    if not (ROOT / 'tools' / 'vendor' / 'ryujinx').is_dir() or not used or not translator_id(used):
+-        return
++    """Check the translator selected for this build and return it for copy_translator. A stale translator silently
++    omits features the runtime asks for: before transform feedback support, hanging foliage in Uraya read bone
++    matrices as positions and drew long spikes. Include the setup toolchain's bundled translator in this check,
++    and keep its legacy xcx_xlate name when reading its identity. An unpacked release has no sources to compare."""
++    selected = translator_source(exe_dir)
++    if not selected or not (ROOT / 'tools' / 'vendor' / 'ryujinx').is_dir():
++        return selected
++    d, stem = selected
++    have = translator_id(d, stem)
++    if not have:   # older release translators were not stamped
++        return selected
+     from build_xlate import identity
+     want = identity()
+-    if want in (translator_id(src), translator_id(exe_dir)) or used not in (src, exe_dir) and translator_id(used) == want:
+-        return
+-    what = f'{below_root(used)} is {translator_id(used)[:16]}, these sources are {want[:16]}'
+-    if allow_stale:
+-        print(f'build_game: warning: stale shader translator: {what}', file=sys.stderr)
+-        return
+-    sys.exit(f'build_game: stale shader translator: {what}. Shaders would silently lose what the sources added since. '
+-             'Run tools/build_xlate.py, or pass --allow-stale-translator to build with it anyway.')
++    if have != want:
++        what = f'{below_root(d / stem)} is {have[:16]}, these sources are {want[:16]}'
++        if allow_stale:
++            print(f'build_game: warning: stale shader translator: {what}', file=sys.stderr)
++        else:
++            sys.exit(f'build_game: stale shader translator: {what}. Shaders would silently lose what the sources added since. '
++                     'Run tools/build_xlate.py, or pass --allow-stale-translator to build with it anyway.')
++    return selected
++
++
++_TRANSLATOR_AUTO = object()
+ 
+ 
+-def copy_translator(exe_dir):
+-    """Put xc2_xlate.exe and its .id next to xc2.exe, where gfx_shader.c looks first. Without a translator every
+-    shader fails and the game draws nothing (black screen, sound plays). Source: build/xlate (tools/build_xlate.py),
+-    else the bin directory of the setup whose llvm-mingw --toolchain names: an unpacked XCX-Setup release names its
+-    translator xcx_xlate, which is copied under this project's name."""
++def copy_translator(exe_dir, selected=_TRANSLATOR_AUTO):
++    """Install the selected translator beside xc2.exe, where gfx_shader.c looks first. The build passes the candidate
++    checked before compilation, so copying cannot replace a checked task-local binary with another translator."""
+     suffix = '.exe' if WIN else ''
+-    found = [(d, stem) for d in [ROOT / 'build' / 'xlate', TOOLCHAIN_BIN and TOOLCHAIN_BIN.parent.parent / 'bin']
+-             if d for stem in ('xc2_xlate', 'xcx_xlate') if (d / f'{stem}{suffix}').is_file()]
+-    if not found:
+-        if not (exe_dir / f'xc2_xlate{suffix}').is_file():
+-            print('build_game: warning: no xc2_xlate translator found (tools/build_xlate.py builds one); the game '
+-                  'will draw nothing unless XC2_XLATE names one', file=sys.stderr)
++    if selected is _TRANSLATOR_AUTO:
++        selected = translator_source(exe_dir)
++    if not selected:
++        print('build_game: warning: no xc2_xlate translator found (tools/build_xlate.py builds one); the game '
++              'will draw nothing unless XC2_XLATE names one', file=sys.stderr)
+         return
+-    src_dir, stem = found[0]
+-    if src_dir == ROOT / 'build' / 'xlate' and translator_id(exe_dir) not in ('', translator_id(src_dir)):
+-        from build_xlate import identity
+-        if translator_id(exe_dir) == identity():
+-            return   # a task build's own translator, built from these sources; build/xlate is not
++    src_dir, stem = selected
+     for ext in (suffix, '.id'):
+-        if (src_dir / f'{stem}{ext}').is_file():
+-            shutil.copy2(src_dir / f'{stem}{ext}', exe_dir / f'xc2_xlate{ext}')
++        source = src_dir / f'{stem}{ext}'
++        target = exe_dir / f'xc2_xlate{ext}'
++        if source.resolve() == target.resolve():
++            continue
++        if source.is_file():
++            shutil.copy2(source, target)
++        elif ext == '.id':
++            target.unlink(missing_ok=True)   # an unstamped binary must not inherit the old binary's identity
+     print(f'build_game: translator from {src_dir}')
+ 
+ 
+@@ -1310,7 +1332,7 @@ def main():
+         sys.exit(f'{stale[0]}: its SPIR-V header no longer matches; run python tools/build_shaders.py')
+     skip = {s for s in args.skip_runtime.split(',') if s}
+     if not args.make_runtime_lib:   # before the compile: this stops the build, and a library holds no translator
+-        check_translator(out, args.allow_stale_translator)
++        translator = check_translator(out, args.allow_stale_translator)
+     main_out = (ROOT / 'build' / args.version).resolve()
+     pairs = None
+     if args.make_runtime_lib:
+@@ -1387,7 +1409,7 @@ def main():
+         mod_command(args.version, out)
+     for dll in dlls:   # dynamic SDL3 (zlib) and its libiconv (LGPL, unmodified DLL), found next to xc2.exe
+         shutil.copy2(dll, exe.parent / dll.name)
+-    copy_translator(exe.parent)
++    copy_translator(exe.parent, translator)
+     copy_fsr3(exe.parent)
+     sections, image = pe_sections(exe) if WIN else elf_sections(exe)
+     print(f'{below_root(exe)}: file {mib(exe.stat().st_size)}, '
+diff --git a/tools/data/expected-xc2-jp-1.0.0.json b/tools/data/expected-xc2-jp-1.0.0.json
+index 7ef31f0..406b3a1 100644
+--- a/tools/data/expected-xc2-jp-1.0.0.json
++++ b/tools/data/expected-xc2-jp-1.0.0.json
+@@ -1,14 +1,14 @@
+-{
+-  "_comment": "Xenoblade 2 JP base game 1.0.0 (0100F3400332C000), ExeFS of the base Program NCA. The installer checks the player's base file against these before it builds from the 3.0.0 update.",
+-  "title_id": "0100F3400332C000",
+-  "base_title_id": "0100F3400332C000",
+-  "version": 0,
+-  "display_version": "1.0.0",
+-  "exefs_sha256": {
+-    "main": "4b403b3009b6f049e0d69eced7b1d99c71e6a4e65292616cdc381ab1a70c028d",
+-    "main.npdm": "5f434e4da9ef9e87b06c3d1f18090c76fc522b38897df271f678f331522e9a6b",
+-    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
+-    "sdk": "bbe0ce6e6803d2793165733f1667ebc6eb204ca7d54adb2c8030e4542d22a52c",
+-    "subsdk0": "6d5a18e3bdd5a8e1fedd70b9213d3269425c3c8254055d423aecd98179107da4"
+-  }
++{
++  "_comment": "Xenoblade 2 JP base game 1.0.0 (0100F3400332C000), ExeFS of the base Program NCA. The installer checks the player's base file against these before it builds from the 3.0.0 update.",
++  "title_id": "0100F3400332C000",
++  "base_title_id": "0100F3400332C000",
++  "version": 0,
++  "display_version": "1.0.0",
++  "exefs_sha256": {
++    "main": "4b403b3009b6f049e0d69eced7b1d99c71e6a4e65292616cdc381ab1a70c028d",
++    "main.npdm": "5f434e4da9ef9e87b06c3d1f18090c76fc522b38897df271f678f331522e9a6b",
++    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
++    "sdk": "bbe0ce6e6803d2793165733f1667ebc6eb204ca7d54adb2c8030e4542d22a52c",
++    "subsdk0": "6d5a18e3bdd5a8e1fedd70b9213d3269425c3c8254055d423aecd98179107da4"
++  }
+ }
+\ No newline at end of file
+diff --git a/tools/data/expected-xc2-jp-3.0.0.json b/tools/data/expected-xc2-jp-3.0.0.json
+index 92f046c..1210085 100644
+--- a/tools/data/expected-xc2-jp-3.0.0.json
++++ b/tools/data/expected-xc2-jp-3.0.0.json
+@@ -1,19 +1,19 @@
+-{
+-  "_comment": "Xenoblade 2 JP 3.0.0 (base 0100F3400332C000 + update 0100F3400332C800 v983040), ExeFS taken from the update Program NCA. romfs is the BKTR merge of the base and update RomFS: the archive holds bf2.ard/bf2.arh plus stream/, the game's data lives inside bf2.ard. version is the installer's update name (installer/layout.py SUPPORTED); title_version the NSP's.",
+-  "title_id": "0100F3400332C800",
+-  "base_title_id": "0100F3400332C000",
+-  "version": "3.0.0",
+-  "display_version": "3.0.0",
+-  "exefs_sha256": {
+-    "main": "e91c0341ee8af52cc43f0123a08aa250549638473df20da6dac217276f63fd96",
+-    "main.npdm": "f2d09dddbda55f4d21d6fb08ce640cf53995d818b3f65019d2c250637cbf5ab8",
+-    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
+-    "sdk": "bbe0ce6e6803d2793165733f1667ebc6eb204ca7d54adb2c8030e4542d22a52c",
+-    "subsdk0": "6d5a18e3bdd5a8e1fedd70b9213d3269425c3c8254055d423aecd98179107da4"
+-  },
+-  "romfs": {
+-    "size": 14027333364,
+-    "sha256": "d4a66c8301bce786e01cd4f33ff170bc43de141ba62554d01acb71e8f5cba08e"
+-  },
+-  "title_version": 983040
++{
++  "_comment": "Xenoblade 2 JP 3.0.0 (base 0100F3400332C000 + update 0100F3400332C800 v983040), ExeFS taken from the update Program NCA. romfs is the BKTR merge of the base and update RomFS: the archive holds bf2.ard/bf2.arh plus stream/, the game's data lives inside bf2.ard. version is the installer's update name (installer/layout.py SUPPORTED); title_version the NSP's.",
++  "title_id": "0100F3400332C800",
++  "base_title_id": "0100F3400332C000",
++  "version": "3.0.0",
++  "display_version": "3.0.0",
++  "exefs_sha256": {
++    "main": "e91c0341ee8af52cc43f0123a08aa250549638473df20da6dac217276f63fd96",
++    "main.npdm": "f2d09dddbda55f4d21d6fb08ce640cf53995d818b3f65019d2c250637cbf5ab8",
++    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
++    "sdk": "bbe0ce6e6803d2793165733f1667ebc6eb204ca7d54adb2c8030e4542d22a52c",
++    "subsdk0": "6d5a18e3bdd5a8e1fedd70b9213d3269425c3c8254055d423aecd98179107da4"
++  },
++  "romfs": {
++    "size": 14027333364,
++    "sha256": "d4a66c8301bce786e01cd4f33ff170bc43de141ba62554d01acb71e8f5cba08e"
++  },
++  "title_version": 983040
+ }
+\ No newline at end of file

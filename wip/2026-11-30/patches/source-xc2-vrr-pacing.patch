@@ -1,0 +1,466 @@
+diff --git a/.github/workflows/python-tests.yml b/.github/workflows/python-tests.yml
+index 09bf939..5f86c10 100644
+--- a/.github/workflows/python-tests.yml
++++ b/.github/workflows/python-tests.yml
+@@ -72,3 +72,8 @@ jobs:
+         env:
+           CC: clang
+         run: python tests/input_key_move_test.py
++      - name: Check monitor-relative frame pacing without a display
++        env:
++          CC: clang
++          XC2_TEST_REQUIRE_DEPS: "1"
++        run: python tests/frame_limit_test.py
+diff --git a/docs/variable-refresh.md b/docs/variable-refresh.md
+new file mode 100644
+index 0000000..a325dd4
+--- /dev/null
++++ b/docs/variable-refresh.md
+@@ -0,0 +1,31 @@
++# Monitor-relative frame pacing
++
++The Frame rate limit row offers Monitor rate minus 3 FPS (`fps_limit = display-margin` in `xc2.ini`). It caps
++rendered frames three FPS below the window monitor's reported refresh rate, within the existing 30–360 FPS limits.
++For example, 59.94 Hz gives 56.94 FPS, 144 Hz gives 141 FPS, and 240 Hz gives 237 FPS. The calculation uses the
++fractional rate and follows a monitor move or display-mode change without restarting or rewriting the setting.
++Before the monitor rate is known, it uses a 60 Hz reference, giving 57 FPS. At or below 33 Hz the 30 FPS minimum
++reduces or eliminates the margin. The existing default and fixed-rate choices are unchanged.
++
++This is a pacing control for a display/driver with adaptive sync already configured, not a VRR enable switch or
++detection mechanism. NVIDIA's [Max Frame Rate guidance](https://nvidia.custhelp.com/app/answers/detail/a_id/4958)
++recommends a cap slightly below the maximum display refresh to remain within its VRR range. Three FPS is this
++application's explicit initial margin, not a guarantee of staying inside every display's VRR range or of never
++overshooting with timer/driver scheduling. No lower VRR bound, low-frame-rate compensation or active panel state
++is inferred from the nominal refresh rate.
++
++Actual variable refresh depends on the panel, connection, OS, compositor and driver. FIFO, Mailbox or Immediate
++availability alone does not prove VRR is active. Vulkan describes fixed and variable refresh separately from the
++presentation-mode choice ([WSI specification](https://docs.vulkan.org/spec/latest/chapters/VK_KHR_surface/wsi.html)).
++This option does not change swapchain mode, override driver settings or change the game's 60 Hz virtual-vsync event.
++The existing cutscene/movie timing and real-time stepping remain in effect. Without the game's real-time timing
++patches, the existing 60 FPS ceiling still applies.
++
++The cap applies to rendered game frames. Frame generation can insert additional presented frames, so this choice
++does not keep generated output below the display ceiling; use a suitable fixed limit around half the display rate
++when generating one extra frame. It also cannot guarantee pacing when a driver/compositor adds its own limit.
++
++The game-free production-code tests exercise fractional rates, missing/invalid rates, 30/360 FPS bounds, live
++monitor changes, fixed/default/legacy settings, cutscene stores and the unpatched timing fallback. They pass on
++Windows and Ubuntu WSL2. These results do not establish physical VRR operation, frame-time improvements or latency
++on either platform. A full game and a known adaptive-sync display still need validation before claiming VRR support.
+diff --git a/runtime/cfg.c b/runtime/cfg.c
+index 18e1fb3..f586afa 100644
+--- a/runtime/cfg.c
++++ b/runtime/cfg.c
+@@ -108,7 +108,7 @@ static const CfgMeta metas[] = {
+     {"FSR_VERSION", "auto", "auto|4|3", LIVE}, {"FRAME_GEN", "0", "0|1", LIVE},
+     {"DEVICE_PROFILE", "auto", "auto|desktop|deck", RESTART},
+     // Game
+-    {"FPS_LIMIT", "120", "30|40|45|60|90|120|144|display", LIVE}, {"FPS60", "1", "0|1", LIVE},
++    {"FPS_LIMIT", "120", "30|40|45|60|90|120|144|display|display-margin", LIVE}, {"FPS60", "1", "0|1", LIVE},
+     {"CUTSCENE_30", "1", "1|mixed|0", RESTART},
+     {"REALTIME", "1", "0|1", RESTART}, {"CLOTH_REALTIME", "1", "0|1", RESTART},
+     {"HIGHFPS_FIX", "1", "0|1", RESTART},
+diff --git a/runtime/frame_rate.c b/runtime/frame_rate.c
+index 46682a0..85586e2 100644
+--- a/runtime/frame_rate.c
++++ b/runtime/frame_rate.c
+@@ -194,7 +194,8 @@ void frame_step_init(void) {
+ int frame_step_realtime(void) { return step_word != NULL; }
+ 
+ // The frame limit (menu, XC2_FPS_LIMIT, live): 30, 60, 120, 144, any whole rate from 30 to 360, or display (the
+-// refresh rate of the window's monitor). Unset, it is LIMIT_DEFAULT_HZ (120), or 30 when the older XC2_FPS60=0 is
++// refresh rate of the window's monitor), or display-margin (3 FPS below it, clamped to 30..360). This is only a
++// pacing choice, not a VRR capability/activation signal. Unset, it is LIMIT_DEFAULT_HZ (120), or 30 when XC2_FPS60=0 is
+ // set. A limit of 30 switches the set
+ // fps60 off (the shipping minimum interval 2), every other limit switches it on; the controller reads its minimum
+ // interval from the patched sites each frame. With the real-time step the pacer holds frames to the limit; above 60
+@@ -206,16 +207,25 @@ int frame_step_realtime(void) { return step_word != NULL; }
+ static int fps60_set = -2;
+ static unsigned limit_seen;
+ static int limit_read;
+-static int limit_hz = -1;   // 0: display; -1 before the first read
++enum { LIMIT_UNREAD = -1, LIMIT_DISPLAY_MARGIN = -2 };
++static int limit_hz = LIMIT_UNREAD;   // 0: display; LIMIT_DISPLAY_MARGIN: display minus 3 FPS
++
++static double limit_effective(int mode) {
++    double hz = mode > 0 ? mode : gfx_window_refresh_hz();
++    if (!isfinite(hz) || hz < LIMIT_MIN_HZ) hz = 60;   // monitor not measured yet
++    if (mode == LIMIT_DISPLAY_MARGIN) hz -= 3.0;
++    return hz < LIMIT_MIN_HZ ? LIMIT_MIN_HZ : hz > LIMIT_MAX_HZ ? LIMIT_MAX_HZ : hz;
++}
+ 
+ static int limit_parse(void) {
+     const char *e = cfg_get("XC2_FPS_LIMIT"), *old = cfg_get("XC2_FPS60");
+     if (!e || !*e) return old && !strcmp(old, "0") ? 30 : LIMIT_DEFAULT_HZ;
+     if (!strcmp(e, "display")) return 0;
++    if (!strcmp(e, "display-margin")) return LIMIT_DISPLAY_MARGIN;
+     char *end;
+     long n = strtol(e, &end, 10);
+     if (!*end && n >= LIMIT_MIN_HZ && n <= LIMIT_MAX_HZ) return (int)n;
+-    rt_log("frame rate: XC2_FPS_LIMIT=%s is not 30..360 or display; %d", e, LIMIT_DEFAULT_HZ);
++    rt_log("frame rate: XC2_FPS_LIMIT=%s is not 30..360, display or display-margin; %d", e, LIMIT_DEFAULT_HZ);
+     return LIMIT_DEFAULT_HZ;
+ }
+ 
+@@ -230,22 +240,22 @@ static void frame_limit_live(void) {
+     if (fps60_set == -2) fps60_set = rt_patch_set("fps60");
+     if (fps60_set >= 0) rt_patch_switch(fps60_set, hz != 30);
+     if (xc2_words) {
+-        double r = hz ? hz : gfx_window_refresh_hz();
+-        r = r < LIMIT_MIN_HZ ? 60 : r > LIMIT_MAX_HZ ? LIMIT_MAX_HZ : r;
++        double r = limit_effective(hz);
+         xc2_rate_store(r, r);
+     }
+-    if ((hz > 60 || hz == 0) && !step_word && !xc2_words)
++    if (limit_effective(hz) > 60 && !step_word && !xc2_words)
+         rt_log("frame rate: limits above 60 need the real-time step (XC2_REALTIME=1); 60 fps");
+-    else if (hz) rt_log("frame rate: limit %d fps", hz);
++    else if (hz == LIMIT_DISPLAY_MARGIN)
++        rt_log("frame rate: monitor-relative limit %.3f fps (3 fps headroom, 30..360; does not enable or detect VRR)",
++               limit_effective(hz));
++    else if (hz > 0) rt_log("frame rate: limit %d fps", hz);
+     else if (gfx_window_refresh_hz() > 0) rt_log("frame rate: limit at the monitor's refresh rate (%.3f Hz now)", gfx_window_refresh_hz());
+     else rt_log("frame rate: limit at the monitor's refresh rate (60 until the window measures it)");
+ }
+ 
+ uint64_t frame_step_cap_ns(void) {
+     frame_limit_live();
+-    double hz = limit_hz ? limit_hz : gfx_window_refresh_hz();
+-    if (hz < LIMIT_MIN_HZ) hz = 60;   // display rate unknown (no window yet)
+-    if (hz > LIMIT_MAX_HZ) hz = LIMIT_MAX_HZ;
++    double hz = limit_effective(limit_hz);
+     if (xc2_words) {   // every frame: the cutscene state, and for "display" the window's measured rate, which settles late
+         int cut = hz > 30 && xc2_cutscene();
+         if (cut != xc2_cut) sample_count = sample_next = 0;   // the average starts again at the new rate
+@@ -263,9 +273,8 @@ uint64_t frame_step_cap_ns(void) {
+ // most without the real-time step; 0 before the first frame read the setting.
+ double frame_step_limit_hz(void) {
+     int hz = limit_hz;
+-    if (hz < 0) return 0;
+-    double r = hz ? hz : gfx_window_refresh_hz();
+-    if (r < LIMIT_MIN_HZ) r = 60;
++    if (hz == LIMIT_UNREAD) return 0;
++    double r = limit_effective(hz);
+     return !step_word && !xc2_words && r > 60 ? 60 : r > LIMIT_MAX_HZ ? LIMIT_MAX_HZ : r;
+ }
+ 
+diff --git a/runtime/ui/menu.cpp b/runtime/ui/menu.cpp
+index 7935cb4..2385abc 100644
+--- a/runtime/ui/menu.cpp
++++ b/runtime/ui/menu.cpp
+@@ -532,9 +532,10 @@ static void row_game_lang(void) {
+ // The frame limit (frame_rate.c): unset, the older fps60 = 0 still means 30. The monitor choice shows the rate it gives.
+ static void row_fps_limit() {
+     // 40 and 45: the Steam Deck's screen runs at 40 to 60 Hz (the OLED to 90); 40 divides 40 and 120 Hz evenly
+-    static const char *const vals[] = {"30", "40", "45", "60", "90", "120", "144", "display"};
++    static const char *const vals[] = {"30", "40", "45", "60", "90", "120", "144", "display", "display-margin"};
+     static const UiTextId ids[] = {UI_MENU_FPS_30, UI_MENU_FPS_40,  UI_MENU_FPS_45,  UI_MENU_FPS_60,
+-                                   UI_MENU_FPS_90, UI_MENU_FPS_120, UI_MENU_FPS_144, UI_MENU_FPS_DISPLAY};
++                                   UI_MENU_FPS_90, UI_MENU_FPS_120, UI_MENU_FPS_144, UI_MENU_FPS_DISPLAY,
++                                   UI_MENU_FPS_DISPLAY_MARGIN};
+     enum { N = sizeof vals / sizeof *vals };
+     const char *names[N];
+     for (int i = 0; i < N; i++) names[i] = menu_text(ids[i]);
+@@ -542,7 +543,7 @@ static void row_fps_limit() {
+     double hz = gfx_window_refresh_hz();
+     if (hz > 0) {
+         snprintf(display, sizeof display, menu_text(UI_MENU_FPS_DISPLAY_HZ), hz);
+-        names[N - 1] = display;
++        names[N - 2] = display;
+     }
+     const char *set = cfg_get("XC2_FPS_LIMIT"), *old = cfg_get("XC2_FPS60");
+     int cur = (!set || !*set) && old && !strcmp(old, "0") ? 0 : -1;
+diff --git a/runtime/ui_text.c b/runtime/ui_text.c
+index f45d704..fef852e 100644
+--- a/runtime/ui_text.c
++++ b/runtime/ui_text.c
+@@ -114,11 +114,14 @@ static const char *const text_en[UI_TEXT_COUNT] = {
+ 
+     [UI_MENU_FPS_LIMIT] = "Frame rate limit",
+     [UI_MENU_FPS_LIMIT_DESC] = "The most frames per second the game draws; the game's clock follows it. The default is 120. Above 60 is "
+-                               "experimental.",
++                               "experimental. Monitor rate minus 3 FPS leaves headroom below the measured refresh rate "
++                               "within 30..360 FPS; it does not enable or detect VRR. Enable adaptive sync in the display/driver. "
++                               "With frame generation, use a fixed limit around half the display rate instead.",
+     [UI_MENU_FPS_30] = "30 FPS", [UI_MENU_FPS_40] = "40 FPS", [UI_MENU_FPS_45] = "45 FPS",
+     [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS",
+     // the monitor's refresh rate; printf format with the rate in Hz when it is known
+     [UI_MENU_FPS_DISPLAY] = "Monitor rate", [UI_MENU_FPS_DISPLAY_HZ] = "Monitor rate (%.0f Hz)",
++    [UI_MENU_FPS_DISPLAY_MARGIN] = "Monitor rate minus 3 FPS",
+     [UI_MENU_CUTSCENE_FPS] = "Cutscene frame rate",
+     [UI_MENU_CUTSCENE_FPS_DESC] = "30 fps: every cutscene at 30, as on the console. Mixed: most in-game cutscenes at the "
+                                   "frame rate limit, the rest and videos at 30. Limit: every cutscene at the limit "
+@@ -441,10 +444,11 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
+     [UI_MENU_RUNNING] = "运行中", [UI_MENU_NOT_RUNNING] = "当前未运行",
+ 
+     [UI_MENU_FPS_LIMIT] = "帧率上限",
+-    [UI_MENU_FPS_LIMIT_DESC] = "游戏每秒绘制的最大帧数，游戏时钟同步随帧率步进。默认为 120。超过 60 FPS 目前仍属于实验性功能。",
++    [UI_MENU_FPS_LIMIT_DESC] = "游戏每秒绘制的最大帧数，游戏时钟同步随帧率步进。默认为 120。超过 60 FPS 目前仍属于实验性功能。显示器刷新率减 3 FPS 会在 30..360 FPS 范围内预留余量，不会启用或检测 VRR。请在显示器和驱动中启用自适应同步。使用帧生成时，请改用显示器刷新率约一半的固定上限。",
+     [UI_MENU_FPS_30] = "30 FPS", [UI_MENU_FPS_40] = "40 FPS", [UI_MENU_FPS_45] = "45 FPS",
+     [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS",
+     [UI_MENU_FPS_DISPLAY] = "显示器刷新率", [UI_MENU_FPS_DISPLAY_HZ] = "显示器刷新率 (%.0f Hz)",
++    [UI_MENU_FPS_DISPLAY_MARGIN] = "显示器刷新率减 3 FPS",
+     [UI_MENU_CUTSCENE_FPS] = "过场动画帧率",
+     [UI_MENU_CUTSCENE_FPS_DESC] = "30 fps：所有过场保持主机版 30 帧。混合：多数即时演算过场跟随帧率上限，其余部分与视频保持 30 帧。跟随上限：所有过场均以帧率上限运行（实验性）。重启后生效。",
+     [UI_MENU_CUTSCENE_30] = "30 fps", [UI_MENU_CUTSCENE_MIXED] = "混合", [UI_MENU_CUTSCENE_LIMIT] = "跟随上限",
+@@ -744,10 +748,11 @@ static const char *const text_zh_hant[UI_TEXT_COUNT] = {
+     [UI_MENU_RUNNING] = "執行中", [UI_MENU_NOT_RUNNING] = "目前未執行",
+ 
+     [UI_MENU_FPS_LIMIT] = "幀率上限",
+-    [UI_MENU_FPS_LIMIT_DESC] = "遊戲每秒繪製的最高幀數，遊戲時鐘同步跟隨。預設為 120。高於 60 FPS 目前仍屬實驗性功能。",
++    [UI_MENU_FPS_LIMIT_DESC] = "遊戲每秒繪製的最高幀數，遊戲時鐘同步跟隨。預設為 120。高於 60 FPS 目前仍屬實驗性功能。螢幕更新率減 3 FPS 會在 30..360 FPS 範圍內預留餘裕，不會啟用或偵測 VRR。請在螢幕和驅動中啟用自適應同步。使用影格生成時，請改用螢幕更新率約一半的固定上限。",
+     [UI_MENU_FPS_30] = "30 FPS", [UI_MENU_FPS_40] = "40 FPS", [UI_MENU_FPS_45] = "45 FPS",
+     [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS",
+     [UI_MENU_FPS_DISPLAY] = "螢幕更新率", [UI_MENU_FPS_DISPLAY_HZ] = "螢幕更新率 (%.0f Hz)",
++    [UI_MENU_FPS_DISPLAY_MARGIN] = "螢幕更新率減 3 FPS",
+     [UI_MENU_CUTSCENE_FPS] = "過場動畫幀率",
+     [UI_MENU_CUTSCENE_FPS_DESC] = "30 fps：所有過場皆以主機原版 30 幀播放。混合：多數即時演算過場跟隨幀率上限，其餘與影片維持 30 幀。跟隨上限：所有過場皆以幀率上限播放（實驗性）。重新啟動後生效。",
+     [UI_MENU_CUTSCENE_30] = "30 fps", [UI_MENU_CUTSCENE_MIXED] = "混合", [UI_MENU_CUTSCENE_LIMIT] = "跟隨上限",
+diff --git a/runtime/ui_text.h b/runtime/ui_text.h
+index 60d58a6..b5992db 100644
+--- a/runtime/ui_text.h
++++ b/runtime/ui_text.h
+@@ -56,6 +56,7 @@ typedef enum {
+     UI_MENU_FPS_LIMIT, UI_MENU_FPS_LIMIT_DESC, UI_MENU_FPS_30, UI_MENU_FPS_40, UI_MENU_FPS_45, UI_MENU_FPS_60, UI_MENU_FPS_90,
+     UI_MENU_FPS_120, UI_MENU_FPS_144,
+     UI_MENU_FPS_DISPLAY, UI_MENU_FPS_DISPLAY_HZ,
++    UI_MENU_FPS_DISPLAY_MARGIN,
+     UI_MENU_CUTSCENE_FPS, UI_MENU_CUTSCENE_FPS_DESC, UI_MENU_CUTSCENE_30, UI_MENU_CUTSCENE_MIXED, UI_MENU_CUTSCENE_LIMIT,
+     UI_MENU_REALTIME, UI_MENU_REALTIME_DESC,
+     UI_MENU_CLOTH_REALTIME, UI_MENU_CLOTH_REALTIME_DESC,
+diff --git a/tests/frame_limit_fixture.c b/tests/frame_limit_fixture.c
+new file mode 100644
+index 0000000..cb29b6e
+--- /dev/null
++++ b/tests/frame_limit_fixture.c
+@@ -0,0 +1,63 @@
++// Actual limiter and guest timing stores, with synthetic configuration and monitor reports.
++#include <stdarg.h>
++#include "../runtime/frame_rate.c"
++#ifdef _WIN32
++#include <windows.h>
++#else
++#include <sys/mman.h>
++#endif
++static const char *setting, *legacy;
++static double refresh;
++static unsigned revision;
++static int patch_on, movie;
++const char *cfg_get(const char *name) {
++    if (!strcmp(name, "XC2_FPS_LIMIT")) return setting;
++    if (!strcmp(name, "XC2_FPS60")) return legacy;
++    return NULL;
++}
++unsigned cfg_version(void) { return revision; }
++double gfx_window_refresh_hz(void) { return refresh; }
++int rt_patch_set(const char *name) { return !strcmp(name, "fps60") ? 1 : -1; }
++void rt_patch_switch(int set, int on) { if (set == 1) patch_on = on; }
++void rt_log(const char *format, ...) { (void)format; }
++int movie_playing(void) { return movie; }
++int plat_mem_read(uint64_t a, void *out, size_t n) { (void)a; memset(out, 0, n); return 1; }
++static float word(int n) { uint32_t bits = atomic_load(&xc2_words[n]); float f; memcpy(&f, &bits, 4); return f; }
++static void snapshot(const char *name) {
++    uint64_t cap = frame_step_cap_ns();
++    printf("\"%s\":{\"cap_ns\":%llu,\"overlay_hz\":%.9g,\"patch_on\":%d",
++           name, (unsigned long long)cap, frame_step_limit_hz(), patch_on);
++    if (xc2_words) printf(",\"period\":%.9g,\"wait\":%.9g,\"ratio\":%.9g", word(0), word(2), word(3));
++    putchar('}');
++}
++int main(int argc, char **argv) {
++    if (argc != 6) return 2;
++    setting = strcmp(argv[1], "default") ? argv[1] : NULL;
++    legacy = !strcmp(argv[1], "legacy") ? "0" : NULL;
++    if (legacy) setting = NULL;
++    refresh = strtod(argv[2], NULL);
++    _Atomic uint32_t words[64] = {0};
++    if (atoi(argv[4])) xc2_words = words;
++    xc2_game = 1;
++    movie = atoi(argv[5]);
++    if (movie) {
++        uintptr_t addr = (RT_MAIN_BASE + 0xb75c40) & ~0xffffull;
++#ifdef _WIN32
++        if (!VirtualAlloc((void *)addr, 65536, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)) return 3;
++#else
++        if (mmap((void *)addr, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE,
++                 -1, 0) == MAP_FAILED) return 3;
++#endif
++    }
++    putchar('{');
++    snapshot("initial");
++    refresh = strtod(argv[3], NULL);   // monitor move without a configuration change
++    putchar(',');
++    snapshot("moved");
++    setting = "90";
++    revision++;
++    putchar(',');
++    snapshot("live_fixed");
++    puts("}");
++    return 0;
++}
+diff --git a/tests/frame_limit_test.py b/tests/frame_limit_test.py
+new file mode 100644
+index 0000000..adf5e80
+--- /dev/null
++++ b/tests/frame_limit_test.py
+@@ -0,0 +1,84 @@
++"""Monitor-relative cap and game timing invariants, without a display or GPU."""
++import json
++import os
++from pathlib import Path
++import shutil
++import subprocess
++import tempfile
++import unittest
++
++ROOT = Path(__file__).resolve().parents[1]
++
++
++class FrameLimitTest(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        cc = shutil.which(os.environ.get('CC', 'C:/msys64/ucrt64/bin/clang.exe' if os.name == 'nt' else 'clang'))
++        if not cc:
++            if os.environ.get('XC2_TEST_REQUIRE_DEPS') == '1':
++                raise AssertionError('Clang required')
++            raise unittest.SkipTest('Clang required')
++        cls.tmp = tempfile.TemporaryDirectory()
++        cls.addClassCleanup(cls.tmp.cleanup)
++        cls.exe = Path(cls.tmp.name) / ('limit.exe' if os.name == 'nt' else 'limit')
++        run = subprocess.run([cc, '-std=gnu17', '-O2', '-ffunction-sections', '-fdata-sections',
++                              '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-I', str(ROOT / 'runtime'),
++                              str(ROOT / 'tests/frame_limit_fixture.c'), '-Wl,--gc-sections', '-lm', '-o', str(cls.exe)],
++                             capture_output=True, text=True, timeout=60)
++        if run.returncode:
++            raise AssertionError(run.stdout + run.stderr)
++
++    def case(self, value, start, end, paced=1, cut=0):
++        run = subprocess.run([str(self.exe), value, str(start), str(end), str(paced), str(cut)],
++                             capture_output=True, text=True, timeout=5, check=True)
++        return json.loads(run.stdout)
++
++    def rate(self, result, expected, timing=None):
++        self.assertAlmostEqual(result['cap_ns'], 1e9 / expected, delta=0.51)
++        self.assertAlmostEqual(result['overlay_hz'], timing or expected, places=5)
++        if 'wait' in result:
++            self.assertAlmostEqual(result['wait'], 1 / expected, places=7)
++
++    def test_headroom_tracks_fractional_refresh_and_monitor_changes(self):
++        for start, end in ((59.94, 119.88), (60, 144), (144, 165), (240, 360), (360, 500)):
++            with self.subTest(start=start, end=end):
++                r = self.case('display-margin', start, end)
++                self.rate(r['initial'], min(360, start - 3))
++                self.rate(r['moved'], min(360, end - 3))
++                self.rate(r['live_fixed'], 90)
++                self.assertEqual(r['initial']['patch_on'], 1)
++
++    def test_missing_invalid_and_low_refresh_fallbacks(self):
++        for value, expected in ((0, 57), ('nan', 57), ('inf', 57), (30, 30), (32, 30), (33, 30)):
++            with self.subTest(value=value):
++                r = self.case('display-margin', value, value)
++                self.rate(r['initial'], expected)
++        r = self.case('display-margin', 0, 144)
++        self.rate(r['initial'], 57)
++        self.rate(r['moved'], 141)
++
++    def test_fixed_display_default_and_legacy_paths(self):
++        for setting, expected in (('60', 60), ('120', 120), ('default', 120), ('legacy', 30), ('invalid', 120)):
++            with self.subTest(setting=setting):
++                r = self.case(setting, 144, 240)
++                self.rate(r['initial'], expected)
++                self.rate(r['moved'], expected)
++                self.assertEqual(r['initial']['patch_on'], int(expected != 30))
++        r = self.case('display', 59.94, 144)
++        self.rate(r['initial'], 59.94)
++        self.rate(r['moved'], 144)
++
++    def test_cutscene_clock_and_unpatched_overlay_are_preserved(self):
++        r = self.case('display-margin', 144, 240, cut=1)
++        for stage in ('initial', 'moved', 'live_fixed'):
++            # The overlay reports the configured ceiling, while cutscenes remain 30 fps.
++            self.rate(r[stage], 30, {'initial': 141, 'moved': 237, 'live_fixed': 90}[stage])
++            self.assertAlmostEqual(r[stage]['period'], 1 / 60, places=7)
++            self.assertAlmostEqual(r[stage]['ratio'], 1, places=7)
++        r = self.case('display-margin', 144, 240, paced=0)
++        self.assertEqual(r['initial']['overlay_hz'], 60)
++        self.assertEqual(r['moved']['overlay_hz'], 60)
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tools/data/expected-xc2-jp-1.0.0.json b/tools/data/expected-xc2-jp-1.0.0.json
+index 7ef31f0..406b3a1 100644
+--- a/tools/data/expected-xc2-jp-1.0.0.json
++++ b/tools/data/expected-xc2-jp-1.0.0.json
+@@ -1,14 +1,14 @@
+-{
+-  "_comment": "Xenoblade 2 JP base game 1.0.0 (0100F3400332C000), ExeFS of the base Program NCA. The installer checks the player's base file against these before it builds from the 3.0.0 update.",
+-  "title_id": "0100F3400332C000",
+-  "base_title_id": "0100F3400332C000",
+-  "version": 0,
+-  "display_version": "1.0.0",
+-  "exefs_sha256": {
+-    "main": "4b403b3009b6f049e0d69eced7b1d99c71e6a4e65292616cdc381ab1a70c028d",
+-    "main.npdm": "5f434e4da9ef9e87b06c3d1f18090c76fc522b38897df271f678f331522e9a6b",
+-    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
+-    "sdk": "bbe0ce6e6803d2793165733f1667ebc6eb204ca7d54adb2c8030e4542d22a52c",
+-    "subsdk0": "6d5a18e3bdd5a8e1fedd70b9213d3269425c3c8254055d423aecd98179107da4"
+-  }
++{
++  "_comment": "Xenoblade 2 JP base game 1.0.0 (0100F3400332C000), ExeFS of the base Program NCA. The installer checks the player's base file against these before it builds from the 3.0.0 update.",
++  "title_id": "0100F3400332C000",
++  "base_title_id": "0100F3400332C000",
++  "version": 0,
++  "display_version": "1.0.0",
++  "exefs_sha256": {
++    "main": "4b403b3009b6f049e0d69eced7b1d99c71e6a4e65292616cdc381ab1a70c028d",
++    "main.npdm": "5f434e4da9ef9e87b06c3d1f18090c76fc522b38897df271f678f331522e9a6b",
++    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
++    "sdk": "bbe0ce6e6803d2793165733f1667ebc6eb204ca7d54adb2c8030e4542d22a52c",
++    "subsdk0": "6d5a18e3bdd5a8e1fedd70b9213d3269425c3c8254055d423aecd98179107da4"
++  }
+ }
+\ No newline at end of file
+diff --git a/tools/data/expected-xc2-jp-3.0.0.json b/tools/data/expected-xc2-jp-3.0.0.json
+index 92f046c..1210085 100644
+--- a/tools/data/expected-xc2-jp-3.0.0.json
++++ b/tools/data/expected-xc2-jp-3.0.0.json
+@@ -1,19 +1,19 @@
+-{
+-  "_comment": "Xenoblade 2 JP 3.0.0 (base 0100F3400332C000 + update 0100F3400332C800 v983040), ExeFS taken from the update Program NCA. romfs is the BKTR merge of the base and update RomFS: the archive holds bf2.ard/bf2.arh plus stream/, the game's data lives inside bf2.ard. version is the installer's update name (installer/layout.py SUPPORTED); title_version the NSP's.",
+-  "title_id": "0100F3400332C800",
+-  "base_title_id": "0100F3400332C000",
+-  "version": "3.0.0",
+-  "display_version": "3.0.0",
+-  "exefs_sha256": {
+-    "main": "e91c0341ee8af52cc43f0123a08aa250549638473df20da6dac217276f63fd96",
+-    "main.npdm": "f2d09dddbda55f4d21d6fb08ce640cf53995d818b3f65019d2c250637cbf5ab8",
+-    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
+-    "sdk": "bbe0ce6e6803d2793165733f1667ebc6eb204ca7d54adb2c8030e4542d22a52c",
+-    "subsdk0": "6d5a18e3bdd5a8e1fedd70b9213d3269425c3c8254055d423aecd98179107da4"
+-  },
+-  "romfs": {
+-    "size": 14027333364,
+-    "sha256": "d4a66c8301bce786e01cd4f33ff170bc43de141ba62554d01acb71e8f5cba08e"
+-  },
+-  "title_version": 983040
++{
++  "_comment": "Xenoblade 2 JP 3.0.0 (base 0100F3400332C000 + update 0100F3400332C800 v983040), ExeFS taken from the update Program NCA. romfs is the BKTR merge of the base and update RomFS: the archive holds bf2.ard/bf2.arh plus stream/, the game's data lives inside bf2.ard. version is the installer's update name (installer/layout.py SUPPORTED); title_version the NSP's.",
++  "title_id": "0100F3400332C800",
++  "base_title_id": "0100F3400332C000",
++  "version": "3.0.0",
++  "display_version": "3.0.0",
++  "exefs_sha256": {
++    "main": "e91c0341ee8af52cc43f0123a08aa250549638473df20da6dac217276f63fd96",
++    "main.npdm": "f2d09dddbda55f4d21d6fb08ce640cf53995d818b3f65019d2c250637cbf5ab8",
++    "rtld": "3522d56dda056d4c7ba6f9508d6d1805d9a751b5a189a8700f9714ce06fb6c5a",
++    "sdk": "bbe0ce6e6803d2793165733f1667ebc6eb204ca7d54adb2c8030e4542d22a52c",
++    "subsdk0": "6d5a18e3bdd5a8e1fedd70b9213d3269425c3c8254055d423aecd98179107da4"
++  },
++  "romfs": {
++    "size": 14027333364,
++    "sha256": "d4a66c8301bce786e01cd4f33ff170bc43de141ba62554d01acb71e8f5cba08e"
++  },
++  "title_version": 983040
+ }
+\ No newline at end of file

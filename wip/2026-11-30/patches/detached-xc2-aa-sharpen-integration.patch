@@ -1,0 +1,319 @@
+diff --git a/docs/architecture.md b/docs/architecture.md
+index 1f84ea2..c10fe9b 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -99,7 +99,18 @@ Every guest thread is a host thread. XCX assumes Horizon's scheduler: three appl
+ - Resolution. Patch sets make the game read its output, swapchain and scene sizes from the patch page
+   (MacNativeGames' sites); `resolution.c` sets them from `output_res` and `render_scale` and grows the texture heap
+   and the application pool to match. When the window is larger than the output, `vk_fsr.c` runs AMD FSR 1 (EASU,
+-  RCAS) on the present. With `XC2_FSR3`, `vk_fsr3.c` runs AMD FSR (3.1.6, or FSR Upscaling 4.1.2 on Radeon RX 6000 and
++  RCAS) on the present. `game_taa = 0` in the INI's `[display]` section (or `XC2_GAME_TAA=0`) is a
++  restart-only choice: `vk_fsr3_jitter_init` centers every camera sample, and `vk_fsr3_resolve` copies the raw scene
++  over the displayed temporal result after the game's five-target draw. Its history and auxiliary targets remain
++  intact. The option requires the active `xc2jit` game-code patch; otherwise TAA remains on and the log explains why.
++  Temporal AMD FSR and frame generation are unavailable while game TAA is off. On Western XC2 update 3.0.1,
++  `no_game_sharpen = 1` in `[display]` (or `XC2_NO_GAME_SHARPEN=1`) independently disables the game's final scene
++  sharpening after a restart. Patch set `xc2nosh` zeros its strength before `main+0x7f6c20` selects the
++  `ENABLE_SHARPEN` shader variant and uploads the coefficients, preserving the rest of that pass. Other game
++  regions and updates do not contain this sharpening patch. Window scaling remains independent:
++  `upscaler = bilinear` avoids FSR 1, while `sharpness = 0` disables only its RCAS sharpening. These components
++  address the game TAA and sharpening parts of issue #182; they do not add alternative anti-aliasing algorithms.
++  With `XC2_FSR3`, `vk_fsr3.c` runs AMD FSR (3.1.6, or FSR Upscaling 4.1.2 on Radeon RX 6000 and
+   newer with a recent driver) through the AMD FSR SDK 2.4 loader on the game's own jitter, depth and motion: the raw scene
+   goes through bloom and the tone map at the render scale, and FSR takes the tone-mapped picture to the output size in
+   place of the stretch at the start of the HUD pass. While it runs the materials' samplers take AMD's mip bias,
+diff --git a/recomp/patches-v301.txt b/recomp/patches-v301.txt
+index b0b418e..6ba771a 100644
+--- a/recomp/patches-v301.txt
++++ b/recomp/patches-v301.txt
+@@ -610,3 +610,10 @@ site xc2jit main 7e459c sha:e1119b8bd8c8d6fa @page:x12 f9447d8c 0a2c016b d360fd8
+ site xc2jit main 7e45a0 sha:0c4ef1bf4730445a @page:x9 8b0c0d29
+ site xc2jit main 7e45ac sha:894eb2555f6a9265 b949012a
+ site xc2jit main 7e45b0 sha:2c5c87ebbcaa8bf9 b9490529
++
++# xc2nosh (XC2_NO_GAME_SHARPEN, off): disable the game's sharpening stage in main+0x7f6c20.
++# Its configured strength (or a special-mode override) is in s8 at main+0x7f6df8.
++# Zero it before the original compare: the game chooses the disabled ENABLE_SHARPEN
++# shader variant and uploads neutral coefficients (1, 0), keeping the rest of the pass.
++set xc2nosh XC2_NO_GAME_SHARPEN 0
++site xc2nosh main 7f6df8 sha:e07972a3d836791d 1e2703e8 1e202108
+diff --git a/runtime/cfg.c b/runtime/cfg.c
+index bad5388..132d096 100644
+--- a/runtime/cfg.c
++++ b/runtime/cfg.c
+@@ -40,11 +40,11 @@ static const char *const known[] = {
+     "BIND_SKIP", "BIND_STATS", "BIND_UP", "BIND_X", "BIND_Y",
+     "BIND_ZL", "BIND_ZR", "BLOCK_VIEWS_3D", "CALLCAP", "CALLCAP_FILES", "CALLCAP_MB", "CALLCAP_MS", "CAPTURE", "CLOTH_REALTIME", "CORE_DIAG", "CORE_FLOAT", "COPY_CACHE", "COPY_PAR", "COPY_PAR_MIN", "CRIT", "CRIT_OUT", "CUTSCENE_30", "DESC_TEMPLATE", "DEVICE_PROFILE", "DRAW_CALLERS", "DUMP", "DUMP_BUF", "DUMP_DIR", "DUMP_LOG", "DUMP_MESH", "DUMP_ONLY", "DUMP_PASS", "DUMP_PASS_ONLY", "DUMP_RAWF", "DUMP_SKIP_RUNS", "DUMP_TEX", "DUMP_UBO",
+     "EXEFS", "FEEDBACK", "FEEDBACK_SNAP", "FIX_C0", "FIX_ZERO", "FLIGHT", "FLIGHT_AT", "FLIGHT_CPU", "FLIGHT_DIR", "FLIGHT_EXIT", "FLIGHT_FRAMES",
+-    "FLIGHT_SLOW_MS", "FNPROF", "FLIGHT_SPIKE_MS", "FLIGHT_THUMBS", "FPS60", "FPS_LIMIT", "FRAME_BOUND", "FRAME_GEN", "FRAME_GEN_TEST", "FRAME_GUARD","FREEZE_IDLE", "FREE_CORES", "FSR3", "FSR_BUILTIN", "FSR_JITTER", "FSR_MIP_BIAS", "FSR_VERSION", "FULLSCREEN", "GAME_LANGS", "GATHER_BIAS", "GLOW_AUDIT", "GLOW_FULL", "GLOW_ORTHO", "GPL", "GPL_DRAW_BUILD", "GPU",
++    "FLIGHT_SLOW_MS", "FNPROF", "FLIGHT_SPIKE_MS", "FLIGHT_THUMBS", "FPS60", "FPS_LIMIT", "FRAME_BOUND", "FRAME_GEN", "FRAME_GEN_TEST", "FRAME_GUARD","FREEZE_IDLE", "FREE_CORES", "FSR3", "FSR_BUILTIN", "FSR_JITTER", "FSR_MIP_BIAS", "FSR_VERSION", "GAME_TAA", "FULLSCREEN", "GAME_LANGS", "GATHER_BIAS", "GLOW_AUDIT", "GLOW_FULL", "GLOW_ORTHO", "GPL", "GPL_DRAW_BUILD", "GPU",
+     "GPU_INDEX", "GPU_NAME", "HIGHFPS_FIX", "HID_TRACE", "HUD_CENTER", "INPUT", "INPUT_RECORD", "INPUT_SCRIPT", "JOB_POLL", "LANG", "LIB_PREBUILD",
+     "LIB_PREBUILD_KEEP", "LIB_PREBUILD_THREADS", "LOCALE", "LOD_GUARD", "LSTICK_DEADZONE", "MEMORY", "MENU_LANG", "MENU_TEST",
+     "MENU_TEST_DIR", "MENU_TEST_SET", "MINIMAL_LAYOUT", "MIRROR_GAP", "MIRROR_LAZY", "MIRROR_STAGE", "MODS_BUILD", "MODS_DIR", "MODS_DISABLED", "MODS_ORDER", "MOTION", "MOUSE_SENS", "MOVIE_HOST", "MOVIE_PACE",
+-    "ONE_PER_CORE", "ONLY_PROG", "OPERATION_MODE", "OQ_GPU", "OQ_VISIBLE", "OUTPUT_RES", "PACE", "PAD_LAYOUT", "PATCH_OUTPUT", "PATCH_SCENE", "PERF_OVERLAY", "PERF_SLOW_MS", "PICTURE_FIT", "PIPELINE_CACHE", "PIPE_MEMO", "PIPE_PREBUILD", "PIPE_SKIP", "PIPE_SYNC", "PIPE_WAIT",
++    "ONE_PER_CORE", "ONLY_PROG", "OPERATION_MODE", "NO_GAME_SHARPEN", "OQ_GPU", "OQ_VISIBLE", "OUTPUT_RES", "PACE", "PAD_LAYOUT", "PATCH_OUTPUT", "PATCH_SCENE", "PERF_OVERLAY", "PERF_SLOW_MS", "PICTURE_FIT", "PIPELINE_CACHE", "PIPE_MEMO", "PIPE_PREBUILD", "PIPE_SKIP", "PIPE_SYNC", "PIPE_WAIT",
+     "POWER_THROTTLING", "PREWARM_XLATE", "PROBE_MOVIE", "PROBE_MOVIE_SHOT", "PROFILE", "PROFILE_CHAINS", "PROFILE_DIR", "PROFILE_FRAMES",
+     "PROFILE_MAIN", "PROFILE_RENDER", "PROG_COPY", "PROMPTS", "PULSE_FIX", "PUSH_SKIP", "PUSH_STAGE", "QTE_FIX", "QUAD_SPLIT", "RDOC", "RDOC_DIR", "RDOC_DLL", "REALTIME", "REC_END", "REEXEC",
+     "RENDER_SCALE", "REPLAY_ASYNC", "RES_BUFFER",
+@@ -62,7 +62,7 @@ static const struct { const char *key, *section; } sections[] = {
+     {"REALTIME", "frame rate"}, {"CLOTH_REALTIME", "frame rate"}, {"HIGHFPS_FIX", "frame rate"},
+     {"FULLSCREEN", "display"}, {"WINDOW_SIZE", "display"}, {"PERF_OVERLAY", "display"}, {"VK_PRESENT", "display"},
+     {"GPU_INDEX", "display"}, {"OUTPUT_RES", "display"}, {"HUD_CENTER", "display"}, {"RENDER_SCALE", "display"}, {"UPSCALER", "display"},
+-    {"SHARPNESS", "display"}, {"PICTURE_FIT", "display"}, {"FSR3", "display"}, {"FSR_VERSION", "display"},
++    {"GAME_TAA", "display"}, {"NO_GAME_SHARPEN", "display"}, {"SHARPNESS", "display"}, {"PICTURE_FIT", "display"}, {"FSR3", "display"}, {"FSR_VERSION", "display"},
+     {"FRAME_GEN", "display"},
+     {"DEVICE_PROFILE", "display"},
+     {"MODS_DIR", "mods"}, {"MODS_ORDER", "mods"}, {"MODS_DISABLED", "mods"}, {"MODS_BUILD", "mods"},
+@@ -101,6 +101,8 @@ static const CfgMeta metas[] = {
+     {"PERF_OVERLAY", "off", "off|fps|full", LIVE},
+     {"OUTPUT_RES", "1280x720", NULL, RESTART}, {"RENDER_SCALE", "game", "game|50|67|75|100", RESTART},
+     {"HUD_CENTER", "1", "0|1", RESTART},
++    {"GAME_TAA", "1", "0|1", RESTART},
++    {"NO_GAME_SHARPEN", "0", "0|1", RESTART},
+     {"UPSCALER", "fsr", "fsr|bilinear", LIVE}, {"SHARPNESS", "80", "0..100", LIVE},
+     {"PICTURE_FIT", "keep", "keep|stretch", LIVE}, {"FSR3", "0", "0|1", LIVE},
+     {"FSR_VERSION", "auto", "auto|4|3", LIVE}, {"FRAME_GEN", "0", "0|1", LIVE},
+diff --git a/runtime/fsr_state.h b/runtime/fsr_state.h
+index 48eca53..4d71955 100644
+--- a/runtime/fsr_state.h
++++ b/runtime/fsr_state.h
+@@ -10,6 +10,8 @@ extern "C" {
+ // Whether AMD FSR can run here: with AMD's library or the built-in FSR 3.1 on this device, unless it failed in this run.
+ enum { VK_FSR_OK, VK_FSR_NO_DEVICE, VK_FSR_FAILED };
+ int vk_fsr3_state(void);
++// Active startup choice, after verifying the camera patch; pending restart changes do not affect it.
++int vk_scene_aa_off(void);
+ // What the menu offers: 1 once FSR, FSR 4 (as a choice) and frame generation have each been loaded here, by a check that
+ // the first question starts (it can take a few seconds) or by running, and have not failed since.
+ int vk_fsr3_ready(void);                     // -1 while the check runs
+diff --git a/runtime/ui/menu.cpp b/runtime/ui/menu.cpp
+index 8dde382..7935cb4 100644
+--- a/runtime/ui/menu.cpp
++++ b/runtime/ui/menu.cpp
+@@ -39,6 +39,8 @@ int ov_language_shipped(const char *code);   // ov.h (pulls in gfx.h)
+ void vk_queue_lock(void);
+ void vk_queue_unlock(void);
+ void res_sizes(unsigned out[2], unsigned scene[2]);
++int rt_patch_set(const char *name);
++int rt_patch_held(int set);
+ double frame_step_limit_hz(void);
+ extern const int rt_game_version;
+ extern const char rt_game_name[];   // the game version shown, "2.0.0" (tools/build_game.py)
+@@ -611,6 +613,10 @@ static void tab_screen(float scale) {
+     row_output_res();
+     opt_toggle("XC2_HUD_CENTER", UI_MENU_HUD_CENTER, UI_MENU_HUD_CENTER_DESC);   // resolution.c wide_hud
+     row_render_scale();
++    opt_toggle("XC2_GAME_TAA", UI_MENU_GAME_TAA, UI_MENU_GAME_TAA_DESC);
++    int sharpen_patch = rt_patch_set("xc2nosh");
++    if (sharpen_patch >= 0 && !rt_patch_held(sharpen_patch))
++        opt_toggle("XC2_NO_GAME_SHARPEN", UI_MENU_NO_GAME_SHARPEN, UI_MENU_NO_GAME_SHARPEN_DESC);
+     static const UiTextId up[] = {UI_MENU_UPSCALER_FSR, UI_MENU_UPSCALER_BILINEAR};
+     if (vk_fsr1_usable()) opt_choice("XC2_UPSCALER", UI_MENU_UPSCALER, up, 2, UI_MENU_UPSCALER_DESC);
+     static const UiTextId fit[] = {UI_MENU_PICTURE_FIT_KEEP, UI_MENU_PICTURE_FIT_STRETCH};
+@@ -1197,10 +1203,11 @@ static float perf_gb(float mb) { return mb < 0 ? -1 : mb / 1024; }
+ 
+ // The overlay's Upscaler line: what takes the 3D scene to the game image. AMD FSR with the version that ran when it
+ // upscaled within the last second (vk_fsr3.c vk_fsr3_shown), else the game's own temporal anti-aliasing and stretch,
+-// with the reason when the FSR setting is on.
++// with the reason when the FSR setting is on. The startup AA choice stays active until restart.
+ static void upscaler_text(char *b, size_t n) {
+     char ver[64];
+-    if (vk_fsr3_shown(ver, sizeof ver)) snprintf(b, n, menu_text(UI_MENU_OV_FMT_UPSCALER), ver);
++    if (vk_scene_aa_off()) snprintf(b, n, "%s", menu_text(UI_MENU_OV_UPSCALE_NO_TAA));
++    else if (vk_fsr3_shown(ver, sizeof ver)) snprintf(b, n, menu_text(UI_MENU_OV_FMT_UPSCALER), ver);
+     else if (!cfg_bool("XC2_FSR3")) snprintf(b, n, "%s", menu_text(UI_MENU_OV_UPSCALE_GAME));
+     else if (vk_fsr3_state() != VK_FSR_OK) snprintf(b, n, "%s", menu_text(UI_MENU_OV_UPSCALE_NO_FSR));
+     else snprintf(b, n, "%s", menu_text(UI_MENU_OV_UPSCALE_IDLE));
+diff --git a/runtime/ui_text.c b/runtime/ui_text.c
+index 4363a32..88dc967 100644
+--- a/runtime/ui_text.c
++++ b/runtime/ui_text.c
+@@ -86,6 +86,13 @@ static const char *const text_en[UI_TEXT_COUNT] = {
+     [UI_MENU_PICTURE_FIT_KEEP] = "Keep (bars)", [UI_MENU_PICTURE_FIT_STRETCH] = "Stretch",
+     [UI_MENU_SHARPNESS] = "FSR sharpness",
+     [UI_MENU_SHARPNESS_DESC] = "Sharpening after FSR scaling; 0 turns it off.",
++    [UI_MENU_GAME_TAA] = "Game temporal anti-aliasing",
++    [UI_MENU_GAME_TAA_DESC] = "Restart required. Off removes camera jitter and bypasses the game's temporal resolve. "
++                              "AMD FSR temporal upscaling and frame generation are unavailable while off. "
++                              "FSR window scaling and FSR sharpness have separate controls. Game sharpening has its own toggle.",
++    [UI_MENU_NO_GAME_SHARPEN] = "Disable game sharpening",
++    [UI_MENU_NO_GAME_SHARPEN_DESC] = "Restart required. Uses the game's unsharpened shader variant. "
++                                     "FSR sharpening has a separate slider. Requires Western game update 3.0.1.",
+     [UI_MENU_FSR3] = "AMD FSR",
+     [UI_MENU_FSR3_DESC] = "Replaces the game's temporal anti-aliasing and scaling with AMD FSR, which upscales a lower "
+                           "3D render scale to the game resolution. The note under On says whether it runs, and which "
+@@ -369,6 +376,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
+     [UI_MENU_OV_FMT_FSR] = "AMD FSR 1, sharpness %d%%", [UI_MENU_OV_SCALE_NONE] = "none (1:1)",
+     [UI_MENU_OV_SCALE_BILINEAR] = "bilinear",
+     [UI_MENU_OV_FMT_UPSCALER] = "AMD FSR %s", [UI_MENU_OV_UPSCALE_GAME] = "game (TAA)",
++    [UI_MENU_OV_UPSCALE_NO_TAA] = "game (TAA off)",
+     [UI_MENU_OV_UPSCALE_NO_FSR] = "game: FSR not available",
+     [UI_MENU_OV_UPSCALE_IDLE] = "game: FSR not running",
+ };
+diff --git a/runtime/ui_text.h b/runtime/ui_text.h
+index ed85d0c..60d58a6 100644
+--- a/runtime/ui_text.h
++++ b/runtime/ui_text.h
+@@ -41,6 +41,8 @@ typedef enum {
+     UI_MENU_UPSCALER, UI_MENU_UPSCALER_DESC, UI_MENU_UPSCALER_FSR, UI_MENU_UPSCALER_BILINEAR,
+     UI_MENU_PICTURE_FIT, UI_MENU_PICTURE_FIT_DESC, UI_MENU_PICTURE_FIT_KEEP, UI_MENU_PICTURE_FIT_STRETCH,
+     UI_MENU_SHARPNESS, UI_MENU_SHARPNESS_DESC,
++    UI_MENU_GAME_TAA, UI_MENU_GAME_TAA_DESC,
++    UI_MENU_NO_GAME_SHARPEN, UI_MENU_NO_GAME_SHARPEN_DESC,
+     UI_MENU_FSR3, UI_MENU_FSR3_DESC,
+     UI_MENU_FSR_VERSION, UI_MENU_FSR_VERSION_DESC,
+     UI_MENU_FSR_VERSION_AUTO, UI_MENU_FSR_VERSION_4, UI_MENU_FSR_VERSION_3,
+@@ -204,7 +206,7 @@ typedef enum {
+     UI_MENU_OV_FMT_FSR,       // "AMD FSR 1, sharpness %d%%"
+     UI_MENU_OV_SCALE_NONE, UI_MENU_OV_SCALE_BILINEAR,
+     UI_MENU_OV_FMT_UPSCALER,  // "AMD FSR %s": the provider version that ran
+-    UI_MENU_OV_UPSCALE_GAME, UI_MENU_OV_UPSCALE_NO_FSR, UI_MENU_OV_UPSCALE_IDLE,   // the game's own, and why
++    UI_MENU_OV_UPSCALE_GAME, UI_MENU_OV_UPSCALE_NO_TAA, UI_MENU_OV_UPSCALE_NO_FSR, UI_MENU_OV_UPSCALE_IDLE,   // the game's own, and why
+     UI_MENU_LAST_ID = UI_MENU_OV_UPSCALE_IDLE,
+     UI_TEXT_COUNT
+ } UiTextId;
+diff --git a/runtime/vk_exec.h b/runtime/vk_exec.h
+index 50f0560..f34dcbf 100644
+--- a/runtime/vk_exec.h
++++ b/runtime/vk_exec.h
+@@ -171,8 +171,9 @@ void vk_exec_targets_describe(VkExec *ex, char *buf, size_t cap);
+ // AMD FSR 3.1 in place of the game's temporal resolve and final stretch (vk_fsr3.c): vk_fsr3_note follows the picture
+ // through a draw about to be made in the open pass and arms the pass; vk_fsr3_resolve records FSR once that pass ended.
+ // VK_FSR3_RESOLVE waits for the end of the pass; VK_FSR3_UPSCALE ends it at the next draw (prepare_draw), as the rest of
+-// the pass, the HUD, goes over FSR's result.
+-enum { VK_FSR3_RESOLVE = 1, VK_FSR3_UPSCALE };
++// the pass, the HUD, goes over FSR's result. VK_FSR3_BYPASS waits for the pass end too and
++// replaces only the displayed temporal result with the raw scene when game TAA is off.
++enum { VK_FSR3_RESOLVE = 1, VK_FSR3_UPSCALE, VK_FSR3_BYPASS };
+ void vk_fsr3_note(VkExec *ex);
+ void vk_fsr3_resolve(VkExec *ex);
+ 
+diff --git a/runtime/vk_fg.c b/runtime/vk_fg.c
+index 7f941ef..2a17ac1 100644
+--- a/runtime/vk_fg.c
++++ b/runtime/vk_fg.c
+@@ -166,6 +166,7 @@ static int init(void) {
+ 
+ // On: the setting is on, the library loaded, and the inputs frame generation needs exist (the upscaler's resolve hook).
+ int vk_fg_wanted(void) {
++    if (vk_scene_aa_off()) return 0;
+     if (!cfg_bool("XC2_FRAME_GEN")) return 0;
+     if (G.failed || cfg_bool("XC2_FSR_BUILTIN") || vk_fsr3_state() != VK_FSR_OK) return 0;
+     if (!G.tried && !init()) return 0;
+@@ -644,6 +645,7 @@ static int own_usable(VkCtx *c) {
+ }
+ 
+ int vk_fg_own_wanted(VkCtx *c) {
++    if (vk_scene_aa_off()) return 0;
+     if (!cfg_bool("XC2_FRAME_GEN") || !cfg_bool("XC2_FSR3") || O.failed || vk_fg_wanted() ||
+         vk_fsr3_state() != VK_FSR_OK)
+         return 0;
+diff --git a/runtime/vk_fsr3.c b/runtime/vk_fsr3.c
+index 892b624..97b8dea 100644
+--- a/runtime/vk_fsr3.c
++++ b/runtime/vk_fsr3.c
+@@ -68,6 +68,10 @@
+ #define MAX_MISSES 8
+ 
+ enum { API_NONE, API_LOADER, API_LEGACY, API_BUILTIN };
++// Fixed at startup: a centered sample table must stay centered for the whole run.
++static int scene_aa_off;
++int vk_scene_aa_off(void) { return __atomic_load_n(&scene_aa_off, __ATOMIC_ACQUIRE); }
++static struct { VkImage image; uint32_t w, h; } unfiltered;
+ enum { IMG_COLOUR, IMG_DEPTH, IMG_MOTION, IMG_OUT, IMG_N };
+ enum { STAGE_NONE, STAGE_RESOLVED, STAGE_TONED };
+ 
+@@ -615,6 +619,43 @@ void vk_fsr3_note(VkExec *ex) {
+     int unfinished = F.stage != STAGE_NONE;
+     F.stage = STAGE_NONE;
+     note_scene_size(ex);
++    if (vk_scene_aa_off()) {
++        view_t scene_view;
++        int has_scene_view = 0;
++        const VkTexImage *scene = vk_texture_by_id(NVN_HANDLE_TEX(ex->tex[1][0]), &scene_view, &has_scene_view);
++        const float *c4 = block_of(&ex->ubo[1][1], 96);
++        const VkExecTarget *out = &ex->color[4];
++        // Keep the original draw and its history outputs. Only its final scene is replaced;
++        // the tone map, bloom, scaling and HUD continue through the game's normal path.
++        if (!scene || scene->format != SCENE_FORMAT || scene->samples > 1 ||
++            scene->type != VK_IMAGE_TYPE_2D || scene->layers != 1 ||
++            !(scene->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ||
++            (has_scene_view && ((scene_view.set_levels && scene_view.base_level) ||
++                                (scene_view.set_layers && scene_view.min_layer) || scene_view.set_format)) ||
++            !input_view(bound(ex, 7), VK_FORMAT_UNDEFINED, VK_IMAGE_ASPECT_DEPTH_BIT) ||
++            !input_view(bound(ex, 4), VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_IMAGE_ASPECT_COLOR_BIT) ||
++            !out->img || !out->image || out->samples > 1 || out->is3d || out->layers != 1 ||
++            !(out->img->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) || scene->image == out->image || (ex->fbl_mask & (1u << 4)) || !c4)
++            return;
++        // Another attachment can alias the sampled image. Its feedback-loop layout
++        // cannot be passed to vkCmdCopyImage as GENERAL.
++        for (uint32_t i = 0; i < ex->pass_ncolor; i++)
++            if ((ex->fbl_mask & (1u << i)) && ex->color[i].image == scene->image) return;
++        float w = c4[12], h = c4[13];
++        if (!(w >= 1 && h >= 1 && w <= ex->pass_w && h <= ex->pass_h &&
++              w <= scene->width && h <= scene->height && w <= out->width && h <= out->height)) return;
++        static unsigned noted;
++        if (noted < 4) {
++            rt_log("vk: game TAA bypass %ux%u, camera jitter %.9g %.9g",
++                   (unsigned)w, (unsigned)h, c4[8], c4[9]);
++            noted++;
++        }
++        unfiltered.image = scene->image;
++        unfiltered.w = (uint32_t)w;
++        unfiltered.h = (uint32_t)h;
++        ex->fsr3_armed = VK_FSR3_BYPASS;
++        return;
++    }
+     if (!cfg_bool("XC2_FSR3")) return;   // frame generation is off without it too (vk_fg_wanted)
+     VkCtx *c = vk_ctx();
+     if (!F.tried && !init(c)) off();
+@@ -796,6 +837,18 @@ static void record_upscale(VkExec *ex) {
+ void vk_fsr3_resolve(VkExec *ex) {
+     int step = ex->fsr3_armed;
+     ex->fsr3_armed = 0;
++    if (step == VK_FSR3_BYPASS) {
++        const VkExecTarget *out = &ex->color[4];
++        VkImageCopy r = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
++                        .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, out->level, out->base_layer, 1},
++                        .extent = {unfiltered.w, unfiltered.h, 1}};
++        memory_barrier(ex->cb);
++        vkCmdCopyImage(ex->cb, unfiltered.image, VK_IMAGE_LAYOUT_GENERAL, out->image,
++                       VK_IMAGE_LAYOUT_GENERAL, 1, &r);
++        memory_barrier(ex->cb);
++        ex->recorded += 3;
++        return;
++    }
+     if (step == VK_FSR3_RESOLVE) record_resolve(ex);
+     else record_upscale(ex);
+     ex->recorded += 8;
+@@ -829,9 +882,20 @@ static float halton(unsigned i, unsigned base) {
+ 
+ void vk_fsr3_jitter_init(void) {
+     uint8_t *page = rt_patch_page();
+-    if (!page || !rt_patch_enabled(rt_patch_set("xc2jit"))) return;
++    int requested = !cfg_bool("XC2_GAME_TAA");
++    if (!page || !rt_patch_enabled(rt_patch_set("xc2jit"))) {
++        if (requested) rt_log("vk: game TAA stays on: its camera jitter patch is unavailable");
++        return;
++    }
++    __atomic_store_n(&scene_aa_off, requested, __ATOMIC_RELEASE);
+     float t[JITTER_TABLE][2];
+-    for (unsigned i = 0; i < JITTER_TABLE; i++) t[i][0] = halton(i + 1, 2), t[i][1] = halton(i + 1, 3);
++    // main+0x7e45d4 subtracts 0.5 from each table coordinate. Center every entry,
++    // including indices left from a longer sequence, to remove projection jitter.
++    for (unsigned i = 0; i < JITTER_TABLE; i++) {
++        t[i][0] = requested ? 0.5f : halton(i + 1, 2);
++        t[i][1] = requested ? 0.5f : halton(i + 1, 3);
++    }
++    if (vk_scene_aa_off()) rt_log("vk: game temporal AA off; centered camera samples, AMD FSR temporal upscaling disabled");
+     memcpy(page + 0x900, t, sizeof t);
+     jitter_word = (uint64_t *)(page + 0x8f8);
+ }
+@@ -984,6 +1048,7 @@ static int check_done(void) {
+ }
+ 
+ int vk_fsr3_ready(void) {
++    if (vk_scene_aa_off()) return 0;
+     char ver[64];
+     int done = check_done();
+     if (vk_fsr3_state() != VK_FSR_OK) return 0;
