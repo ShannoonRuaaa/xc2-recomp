@@ -363,8 +363,8 @@ static int create_device(void) {
     int extension_path = g_vk.api_version < VK_API_VERSION_1_3;
     int extension_dispatch = extension_path || cfg_bool("XC2_VK_KHR_DISPATCH");
     if (extension_dispatch) {
-        const char *const *needed = vk_dispatch_ext;
-        for (size_t i = 0; i < VK_DISPATCH_EXT_COUNT; i++) {
+        const char *const *needed = vk_require_path_ext;
+        for (size_t i = 0; i < VK_REQUIRE_PATH_EXT_COUNT; i++) {
             if (!has_ext(ep, ne, needed[i])) {
                 rt_log("vk: extension command dispatch needs %s", needed[i]);
                 free(ep);
