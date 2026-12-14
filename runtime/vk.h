@@ -365,6 +365,10 @@ enum { VK_ASTC_CPU, VK_ASTC_GPU, VK_ASTC_NATIVE, VK_ASTC_CHECK };
 int vk_astc_mode(void);                 // decided once per device (logged); VK_ASTC_CPU before vk_init
 int vk_astc_native(VkFormat astc_fmt);  // 1: images of this ASTC format are created as such and get the raw blocks
 int vk_astc_gpu(void);                  // 1: ASTC images decoded to RGBA8 by the compute decoder (vk_astc_record)
+// Serialized by the texture lock. Pair every successful start with one copy.
+int vk_astc_aux_available(uint32_t w, uint32_t h);
+int vk_astc_aux_start(const void *raw, uint32_t w, uint32_t h, uint32_t bw, uint32_t bh, int srgb);
+int vk_astc_aux_copy(VkCommandBuffer cb, VkImage image, VkBufferImageCopy copy);
 // One image region decoded from raw blocks: tight rows of 16-byte blocks at byte src of the source buffer (slices one
 // after the other), w x h texels and slices deep, written at offset of level / layer.
 typedef struct { VkDeviceSize src; uint32_t w, h, slices, level, layer; VkOffset3D offset; } VkAstcRegion;

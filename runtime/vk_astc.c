@@ -312,8 +312,7 @@ static void reset_for(VkCtx *c) {
     G.mode = -1;
 }
 
-static int create_pipeline(VkCtx *c) {
-    G.push = (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(c->device, "vkCmdPushDescriptorSetKHR");
+static int decode_pipeline(VkDevice dev, VkDescriptorSetLayout *dsl, VkPipelineLayout *layout, VkPipeline *pipe) {
     VkDescriptorSetLayoutBinding b[3];
     for (int i = 0; i < 3; i++)
         b[i] = (VkDescriptorSetLayoutBinding){.binding = (uint32_t)i, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -325,19 +324,43 @@ static int create_pipeline(VkCtx *c) {
     VkShaderModuleCreateInfo mi = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof astc_decode_spv,
                                    .pCode = astc_decode_spv};
     VkShaderModule m = VK_NULL_HANDLE;
-    if (!G.push || vkCreateDescriptorSetLayout(c->device, &dci, NULL, &G.dsl) != VK_SUCCESS) return 0;
+    VkDescriptorSetLayout set_layout;
+    if (vkCreateDescriptorSetLayout(dev, &dci, NULL, &set_layout) != VK_SUCCESS) return 0;
+    *dsl = set_layout;
     VkPipelineLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
-                                     .pSetLayouts = &G.dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
-    if (vkCreatePipelineLayout(c->device, &li, NULL, &G.layout) != VK_SUCCESS) return 0;
-    if (vkCreateShaderModule(c->device, &mi, NULL, &m) != VK_SUCCESS) return 0;
-    uint64_t t0 = plat_now_ns();
+                                     .pSetLayouts = dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
+    VkPipelineLayout pipeline_layout;
+    if (vkCreatePipelineLayout(dev, &li, NULL, &pipeline_layout) != VK_SUCCESS) return 0;
+    *layout = pipeline_layout;
+    if (vkCreateShaderModule(dev, &mi, NULL, &m) != VK_SUCCESS) return 0;
     VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
                                       .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                                                 .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"},
-                                      .layout = G.layout};
-    VkResult r = vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, NULL, &G.pipe);
-    vkDestroyShaderModule(c->device, m, NULL);
-    if (r != VK_SUCCESS) return 0;
+                                      .layout = *layout};
+    VkResult r = vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &ci, NULL, pipe);
+    vkDestroyShaderModule(dev, m, NULL);
+    return r == VK_SUCCESS;
+}
+
+#include "vk_astc_aux.h"
+
+int vk_astc_aux_copy(VkCommandBuffer cb, VkImage image, VkBufferImageCopy copy) {
+    const void *pixels = vk_astc_aux_finish();
+    if (!pixels) return 0;
+    VkDeviceSize bytes = (VkDeviceSize)copy.imageExtent.width * copy.imageExtent.height * 4;
+    if (copy.imageExtent.depth != 1 || bytes != aux.output_bytes) return 0;
+    VkBuffer out;
+    void *mapped = vk_staging_arena(bytes, &out, &copy.bufferOffset, NULL);
+    if (!mapped) return 0;
+    memcpy(mapped, pixels, bytes);
+    vkCmdCopyBufferToImage(cb, out, image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+    return 1;
+}
+
+static int create_pipeline(VkCtx *c) {
+    G.push = (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(c->device, "vkCmdPushDescriptorSetKHR");
+    uint64_t t0 = plat_now_ns();
+    if (!G.push || !decode_pipeline(c->device, &G.dsl, &G.layout, &G.pipe)) return 0;
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = TAB_SIZE,
                              .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
     VmaAllocationCreateInfo aci = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
@@ -377,6 +400,7 @@ int vk_astc_mode(void) {
             rt_log("vk: ASTC compute decoder unavailable on %s: ASTC decodes on the CPU", c->props.deviceName);
         }
         if (G.failed && m != VK_ASTC_NATIVE) m = VK_ASTC_CPU;
+        if (m == VK_ASTC_GPU && !strcmp(cfg_value("XC2_ASTC_IGPU"), "1")) aux_init(c);
         G.mode = m;
         rt_log("vk: ASTC textures: %s (textureCompressionASTC_LDR %d)", mode_name(m), native_device(c));
     }
@@ -586,6 +610,7 @@ void vk_astc_release(void) {
     plat_mutex_unlock(&t_lock);
     plat_mutex_lock(&g_lock);
     astc_pool_dead = 1;
+    aux_release();
     if (c) {
         for (AstcScratch *s = astc_pooled, *next; s; s = next) next = s->next, vmaDestroyBuffer(c->vma, s->buf, s->alloc), free(s);
     }
