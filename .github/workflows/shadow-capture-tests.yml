@@ -55,3 +55,8 @@ jobs:
           clang -Iruntime -I"$VMA_INCLUDE_DIR" -I"$VULKAN_INCLUDE_DIR" -O1 -ffunction-sections -fdata-sections \
             -Wl,--gc-sections tests/scratch_pressure.c runtime/vk_host_buffer.c -lm -o "$RUNNER_TEMP/scratch-pressure"
           timeout 15 "$RUNNER_TEMP/scratch-pressure"
+      - name: Check speculative GPU allocations under physical memory pressure
+        env:
+          CC: clang
+          XC2_TEST_REQUIRE_DEPS: "1"
+        run: python tests/headroom_integration_test.py
