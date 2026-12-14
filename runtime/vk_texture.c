@@ -28,6 +28,7 @@
 #include "nvn_tex.h"
 #include "tex.h"
 #include "vk.h"
+#include "vk_texture_pool.h"
 #include "vk_exec.h"
 #include "platform/platform.h"
 
@@ -415,7 +416,8 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
         }
     }
     if (!img) {
-        VkResult r = allocate_texture_image(c, &ci, &img, &e->alloc);
+        VkResult r = vk_texture_pool_image(c, &ci, &img, &e->alloc);
+        if (r == VK_NOT_READY) r = allocate_texture_image(c, &ci, &img, &e->alloc);
         if (r != VK_SUCCESS) {
             log_limited(&n_failed, "image creation failed (%d): nvn fmt %#x %ux%ux%u target %d levels %u layers %u", (int)r,
                         d->format, w, h, depth, d->target, levels, layers);
@@ -1647,6 +1649,14 @@ void vk_texture_new_submit(void) {
     uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) / 60;
     if ((rt_trace & RT_TRACE_PERF) && f != log_at && tex_alias > 0) {
         log_at = f;
+        VkCtx *c = vk_ctx();
+        if (c && c->texture_pool) {
+            VmaStatistics stats;
+            vmaGetPoolStatistics(c->vma, c->texture_pool, &stats);
+            rt_log("perf: frame %llu: texture pool %u blocks, %u allocations, %.1f of %.1f MiB used",
+                   (unsigned long long)f * 60, stats.blockCount, stats.allocationCount,
+                   stats.allocationBytes / 1048576.0, stats.blockBytes / 1048576.0);
+        }
         rt_log("perf: frame %llu: texture aliases: content copied %llu, filled from storage %llu, left uninitialised %llu, "
                "stale source %llu refused, %llu copied", (unsigned long long)f * 60, (unsigned long long)n_alias_copied,
                (unsigned long long)n_alias_upload, (unsigned long long)n_alias_uninit, (unsigned long long)n_alias_stale,
