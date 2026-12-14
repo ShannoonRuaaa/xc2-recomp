@@ -46,6 +46,7 @@ int main(void) {
     CHECK(allocs==3);
     gpu_usage=0;
     compact=1;
+    c.vma_block=VK_COMPACT_BLOCK_BYTES;
     fail=0;
     new_block=1;
     CHECK(top_up(&c,0,2000,4096)==VK_COMPACT_BLOCK_BYTES);
