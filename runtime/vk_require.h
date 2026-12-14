@@ -160,7 +160,7 @@ static inline int vk_require_has(const VkExtensionProperties *e, uint32_t n, con
 
 // max_api permits the runtime to select 1.2 even on a newer device. The installer
 // uses the highest supported path. Real physical properties remain unchanged.
-static inline void vk_require_check_api(const VkRequireProcs *p, VkPhysicalDevice pd, uint32_t max_api, VkRequireResult *r) {
+static inline void vk_require_check_mode(const VkRequireProcs *p, VkPhysicalDevice pd, uint32_t max_api, VkRequireResult *r, int aliases) {
     memset(r, 0, sizeof *r);
     VkPhysicalDeviceProperties props;
     p->props(pd, &props);
@@ -179,13 +179,23 @@ static inline void vk_require_check_api(const VkRequireProcs *p, VkPhysicalDevic
     unsigned available = vk_require_has(e, ne, VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME) ? VK_REQUIRE_CLIP : 0;
     for (int i = 0; i < VK_REQUIRE_PATH_EXT_COUNT; i++) {
         if (vk_require_has(e, ne, vk_require_path_ext[i])) available |= 1u << i;
-        else if (api_ok && r->extension_path) vk_require_note(r, vk_require_path_ext[i]);
+        else if (api_ok && (r->extension_path || aliases)) vk_require_note(r, vk_require_path_ext[i]);
     }
     free(e);
     if (api_ok && p->features2) {
         VkRequireFeatureChain chain;
         vk_require_chain_init(&chain, r->api_version, available);
+        int forced = aliases && !r->extension_path && (available & VK_REQUIRE_EDS) && (available & VK_REQUIRE_EDS2);
+        if (forced) {
+            chain.eds.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT;
+            chain.eds2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT;
+            chain.eds2.pNext = chain.f13.pNext;
+            chain.eds.pNext = &chain.eds2;
+            chain.f13.pNext = &chain.eds;
+        }
         p->features2(pd, &chain.f2);
+        if (forced && !chain.eds.extendedDynamicState) vk_require_note(r, "extendedDynamicState");
+        if (forced && !chain.eds2.extendedDynamicState2) vk_require_note(r, "extendedDynamicState2");
         const char *names[VK_REQUIRE_MISSING_MAX];
         int n = vk_require_chain_missing(&chain, names, VK_REQUIRE_MISSING_MAX);
         for (int i = 0; i < n && i < VK_REQUIRE_MISSING_MAX; i++) {
@@ -237,6 +247,10 @@ static inline void vk_require_check_api(const VkRequireProcs *p, VkPhysicalDevic
     }
     if (!gc) vk_require_note(r, "a graphics and compute queue family");
     r->usable = r->n_missing == 0;
+}
+
+static inline void vk_require_check_api(const VkRequireProcs *p, VkPhysicalDevice pd, uint32_t max_api, VkRequireResult *r) {
+    vk_require_check_mode(p, pd, max_api, r, 0);
 }
 
 static inline void vk_require_check(const VkRequireProcs *p, VkPhysicalDevice pd, VkRequireResult *r) {
