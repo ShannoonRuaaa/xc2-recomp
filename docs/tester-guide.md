@@ -7,7 +7,7 @@ from it may be shared.
 ## What you need
 
 - Windows 10 or later, an x86-64 CPU with AVX2, about 60 GB free.
-- A GPU with Vulkan 1.3 and `VK_EXT_external_memory_host`, with a current driver.
+- A GPU meeting the API, extension and feature requirements in [building.md](building.md), with a current driver.
 - *Xenoblade Chronicles X: Definitive Edition* base game (1.0.0) and the 2.0.0 update (plus the optional add-on content), dumped from your own Switch as NSP or XCI.
 - `prod.keys` dumped from your own Switch. Never send it to anyone, and never paste it into a log or an issue.
 
@@ -100,7 +100,10 @@ Only set these when asked; each forces a fallback the build picks by itself on G
 
 Each switch makes the first launch translate every shader again.
 
-`XC2_VARYING_REPAIR=0` (`varying_repair = 0` in `xc2.ini`) turns off the cloud sea's interpolation repair on a GPU that
-supports it (through fragment shader barycentrics, or on Intel through a geometry stage), so quad draws use the GPU's
-own interpolation again. Try it when quads or menus look wrong only on a GPU whose log says
+`XC2_VARYING_REPAIR=0` (`varying_repair = 0` in `xc2.ini`) turns off interpolation repair for quads and the
+opening cloud volumes. Try it when clouds or menus look wrong on a GPU whose log says
 `cloud-sea interpolation repair on`. It needs no new shader translation.
+
+To check the opening clouds, compare the title screen at 1280×720 with the default setting and with the repair
+off. Look below the button prompt and along the edges of the moving clouds during the opening credits.
+With the repair on, the block pattern should disappear while the rain stays visible.
