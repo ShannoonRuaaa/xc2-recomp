@@ -27,6 +27,7 @@
 
 #define MAX_FRAME 1024
 #define RING_FRAMES 16384            // stereo frames, about 340 ms at 48 kHz
+#define QUEUE_SLACK_MS 40
 #define SPLITTER_UNUSED 0xffffffffu
 #define dm_guest_write_prepare(p, n) ((void)(p), (void)(n))   // guest memory is plain host memory on Windows
 
@@ -53,6 +54,8 @@ typedef struct Mixer {
     float ring[RING_FRAMES * 2];
     _Atomic uint64_t wr, rd, underruns, overruns, missing_frames, callback_frames, callback_nonzero;
     _Atomic unsigned request_frames;
+    _Atomic uint64_t stale_until, skipped_frames;
+    unsigned dropped_frames;   // consecutive samples lost to a full queue, render thread only
     uint64_t last_callback_frames, last_callback_ns;   // render thread only
     _Atomic int playing; int ready;                // ready: the callback's own state
     _Atomic uint64_t flush_until; _Atomic unsigned stop_epoch; unsigned callback_epoch;
@@ -128,6 +131,7 @@ uint64_t audio_mixer_interval_ns(AudioRenderer *r, uint64_t now, uint64_t nomina
 static void ring_pull(Mixer *m, float *out, uint32_t frames) {
     atomic_fetch_add(&m->callback_frames, frames);
     unsigned epoch = atomic_load_explicit(&m->stop_epoch, memory_order_acquire);
+    uint64_t stale = atomic_load_explicit(&m->stale_until, memory_order_acquire);
     uint64_t rd = atomic_load(&m->rd), wr = atomic_load_explicit(&m->wr, memory_order_acquire), have = wr - rd;
     if (epoch != m->callback_epoch) {   // the renderer stopped: drop what was queued before the stop
         uint64_t until = atomic_load_explicit(&m->flush_until, memory_order_acquire);
@@ -144,6 +148,23 @@ static void ring_pull(Mixer *m, float *out, uint32_t frames) {
         m->ready = 0;
         atomic_store_explicit(&m->rd, wr, memory_order_release);
         return;
+    }
+    // Once the producer has dropped a sustained run of blocks, even the newest queued
+    // samples predate the gap. Only the consumer moves rd, so a push cannot overwrite a pull.
+    if (stale > rd) {
+        atomic_fetch_add(&m->skipped_frames, stale - rd);
+        rd = stale;
+        have = wr - rd;
+        atomic_store_explicit(&m->rd, rd, memory_order_release);
+        m->ready = 0;
+    }
+    // Shorter stalls leave fresh samples at the tail. Keep this request and the target queue.
+    unsigned request = atomic_load_explicit(&m->request_frames, memory_order_relaxed);
+    uint64_t keep = queue_target(m) + (request > frames ? request : frames);
+    if (have > keep + (uint64_t)m->rate * QUEUE_SLACK_MS / 1000) {
+        atomic_fetch_add(&m->skipped_frames, have - keep);
+        rd = wr - keep;
+        have = keep;
     }
     if (!m->ready) {
         uint64_t prefill = (uint64_t)m->frame * (uint64_t)m->prefill;
@@ -329,8 +350,14 @@ static void output_push(Mixer *m, const float *lr, int frames) {
     uint64_t wr = atomic_load(&m->wr), rd = atomic_load_explicit(&m->rd, memory_order_acquire);
     if (wr + (uint64_t)frames - rd > RING_FRAMES) {   // device stalled: drop this frame
         atomic_fetch_add(&m->overruns, 1);
+        unsigned limit = (unsigned)m->rate * QUEUE_SLACK_MS / 1000;
+        if (m->dropped_frames < limit) {
+            m->dropped_frames += (unsigned)frames;
+            if (m->dropped_frames >= limit) atomic_store_explicit(&m->stale_until, wr, memory_order_release);
+        }
         return;
     }
+    m->dropped_frames = 0;
     for (int i = 0; i < frames; i++) {
         uint64_t k = (wr + (uint64_t)i) % RING_FRAMES;
         m->ring[2 * k] = lr[2 * i];
@@ -357,11 +384,12 @@ static void level_note(AudioRenderer *r, Mixer *m, const float *lr, int frames) 
     }
     if (m->level_frames >= (uint64_t)r->param.sample_rate * 5) {
         rt_log("audio: level rms %.4f peak %.4f over %.1f s; written %llu frames, underruns %llu, overruns %llu, "
-               "missing frames %llu, callback frames %llu (nonzero %llu)",
+               "missing frames %llu, callback frames %llu (nonzero %llu), stale frames skipped %llu",
                sqrt(m->level_sum / (double)m->level_count), m->level_peak, m->level_frames / (double)r->param.sample_rate,
                (unsigned long long)atomic_load(&m->wr), (unsigned long long)atomic_load(&m->underruns),
                (unsigned long long)atomic_load(&m->overruns), (unsigned long long)atomic_load(&m->missing_frames),
-               (unsigned long long)atomic_load(&m->callback_frames), (unsigned long long)atomic_load(&m->callback_nonzero));
+               (unsigned long long)atomic_load(&m->callback_frames), (unsigned long long)atomic_load(&m->callback_nonzero),
+               (unsigned long long)atomic_load(&m->skipped_frames));
         m->level_sum = m->level_peak = 0;
         m->level_count = m->level_frames = 0;
     }
