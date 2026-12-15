@@ -391,8 +391,8 @@ static void render_thread(void *p) {
         }
         plat_mutex_unlock(&r->lock);
         kern_event_signal(r->event);
-        next += frame_ns;
         uint64_t now = kern_now_ns();
+        next += audio_mixer_interval_ns(r, now, frame_ns);
         if (next > now) plat_wait_ns(next - now);
         else if (now - next > 100000000ull) next = now;   // fell far behind (debugger, sleep): resynchronise
     }

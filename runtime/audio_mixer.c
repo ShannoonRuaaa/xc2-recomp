@@ -52,6 +52,8 @@ typedef struct Mixer {
     int audio_initialized, rate;
     float ring[RING_FRAMES * 2];
     _Atomic uint64_t wr, rd, underruns, overruns, missing_frames, callback_frames, callback_nonzero;
+    _Atomic unsigned request_frames;
+    uint64_t last_callback_frames, last_callback_ns;   // render thread only
     _Atomic int playing; int ready;                // ready: the callback's own state
     _Atomic uint64_t flush_until; _Atomic unsigned stop_epoch; unsigned callback_epoch;
     EffectState *effect; int *effect_order; unsigned effect_reported;
@@ -92,6 +94,34 @@ static int prefill_blocks_for(const char *e) {
     double ms = strtod(e, &end);
     if (end == e || *end || !(ms >= 0) || ms > 500) return -1;
     return (int)ceil(ms / 5.0);
+}
+
+// Aim for the requested prefill or enough to cover the next device pull plus half a period of jitter.
+static uint64_t queue_target(Mixer *m) {
+    uint64_t request = atomic_load_explicit(&m->request_frames, memory_order_relaxed);
+    uint64_t target = (uint64_t)m->frame * m->prefill;
+    if (target < request + request / 2) target = request + request / 2;
+    return target > RING_FRAMES - MAX_FRAME ? RING_FRAMES - MAX_FRAME : target;
+}
+
+// The mixer and the device have independent clocks. Correct a queue error over 32 ticks, at most
+// two percent per tick. Keep one wakeup per render block and the original guest sample count.
+uint64_t audio_mixer_interval_ns(AudioRenderer *r, uint64_t now, uint64_t nominal) {
+    Mixer *m = r->mixer;
+    if (!m || !atomic_load(&m->stream) || !atomic_load(&m->playing)) return nominal;
+    uint64_t pulled = atomic_load_explicit(&m->callback_frames, memory_order_relaxed);
+    if (pulled != m->last_callback_frames) {
+        m->last_callback_frames = pulled;
+        m->last_callback_ns = now;
+    }
+    if (!pulled || now - m->last_callback_ns >= 100000000ull) return nominal;
+    uint64_t queued = atomic_load(&m->wr) - atomic_load_explicit(&m->rd, memory_order_acquire);
+    int64_t error = (int64_t)queued - (int64_t)queue_target(m);
+    int64_t correction = error * 1000000000ll / (32ll * m->rate);
+    int64_t limit = (int64_t)nominal / 50;
+    if (correction < -limit) correction = -limit;
+    if (correction > limit) correction = limit;
+    return (uint64_t)((int64_t)nominal + correction);
 }
 
 // Fills `frames` stereo frames from the ring (zeros for what is missing). Lock-free; runs on SDL's audio thread.
@@ -148,6 +178,7 @@ static void SDLCALL sdl_pull(void *user, SDL_AudioStream *stream, int additional
     Mixer *m = user;
     // A replacement can start before the old stream closes. Only one callback may drain the ring.
     if (stream != atomic_load_explicit(&m->stream, memory_order_acquire)) return;
+    if (additional > 0) atomic_store_explicit(&m->request_frames, (unsigned)additional / (2 * sizeof(float)), memory_order_relaxed);
     float tmp[2 * 1024];
     while (additional > 0) {
         uint32_t frames = (uint32_t)additional / (2 * sizeof(float));
