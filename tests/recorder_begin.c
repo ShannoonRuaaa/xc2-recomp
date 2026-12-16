@@ -12,6 +12,7 @@
 #include "vk.h"
 
 VkCaps vk_caps;
+void vk_device_fault_report(VkResult r) { abort(); }
 unsigned rt_trace;
 const char *cfg_get(const char *name) { return getenv(name); }
 int rt_ab(void) { return 0; }
