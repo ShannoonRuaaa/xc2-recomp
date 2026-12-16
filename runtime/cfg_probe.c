@@ -37,10 +37,18 @@ int probe_cfg(void) {
         "trace = a\r\n"
         "trace = b\r\n"
         "perf_census = 0\r\n"
+        "pipe_keygen = 1\r\n"
+        "pipe_vi = 0\r\n"
         "no_such_setting = 1\r\n"
         "no equals sign\r\n"
         "last = no newline at the end";
     plat_setenv("XC2_LOCALE", NULL);
+    plat_setenv("XC2_PIPE_KEEP", NULL);
+    plat_setenv("XCX_PIPE_KEEP", NULL);
+    plat_setenv("XC2_PIPE_VI", NULL);
+    plat_setenv("XCX_PIPE_VI", NULL);
+    plat_setenv("XC2_PIPE_KEYGEN", NULL);
+    plat_setenv("XCX_PIPE_KEYGEN", NULL);
     plat_setenv("XC2_PERF_CENSUS", NULL);
     plat_setenv("XCX_PERF_CENSUS", NULL);
     plat_setenv("XC2_TRACE", NULL);
@@ -48,6 +56,13 @@ int probe_cfg(void) {
     plat_setenv("XC2_FPS60", NULL);
     CHECK(plat_file_write(path, ini, sizeof ini - 1), "write the probe ini");
     CHECK(cfg_load(path) == 1, "load the probe ini");
+    CHECK(cfg_pipe_mode("XC2_PIPE_KEYGEN") == 1 && cfg_pipe_mode("XC2_PIPE_VI") == 0, "individual pipeline modes");
+    plat_setenv("XCX_PIPE_KEEP", "ab");
+    CHECK(cfg_pipe_mode("XC2_PIPE_KEYGEN") == 2 && cfg_pipe_mode("XC2_PIPE_VI") == 2, "legacy pipeline group");
+    plat_setenv("XC2_PIPE_KEEP", "check");
+    CHECK(cfg_pipe_mode("XC2_PIPE_KEYGEN") == 3 && cfg_pipe_mode("XC2_PIPE_VI") == 3, "verify both pipeline paths");
+    plat_setenv("XC2_PIPE_KEEP", NULL);
+    plat_setenv("XCX_PIPE_KEEP", NULL);
     CHECK(EQ(cfg_get("XC2_FPS60"), "0"), "value read, whitespace trimmed, lower-case key");
     CHECK(EQ(cfg_get("XC2_REALTIME"), "0"), "key without spaces, mixed case");
     CHECK(EQ(cfg_get("XC2_GPU_NAME"), "My GPU 1"), "quoted value, section ignored");
@@ -74,6 +89,13 @@ int probe_cfg(void) {
     plat_file_delete(path);
     CHECK(cfg_load(path) == 0, "missing file is not an error");
     CHECK(cfg_get("XC2_FPS60") == NULL, "missing file leaves no keys");
+    CHECK(!cfg_pipe_mode("XC2_PIPE_KEYGEN") && !cfg_pipe_mode("XC2_PIPE_VI"), "pipeline reuse defaults off");
+    cfg_set("XC2_PIPE_KEEP", "1");
+    CHECK(cfg_pipe_mode("XC2_PIPE_KEYGEN") == 1 && cfg_pipe_mode("XC2_PIPE_VI") == 1, "group enables both paths");
+    cfg_set("XC2_PIPE_KEEP", "0");
+    plat_setenv("XC2_PIPE_VI", "1");
+    CHECK(!cfg_pipe_mode("XC2_PIPE_VI"), "explicit group takes priority over individual settings");
+    plat_setenv("XC2_PIPE_VI", NULL);
 
     static const char compact[] = "[display]\ndevice_profile = compact\n[performance]\nprewarm_xlate = 3\n";
     // Clearing only XC2_ would expose inherited legacy XCX_ overrides.

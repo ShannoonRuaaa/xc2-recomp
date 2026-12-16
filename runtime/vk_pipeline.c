@@ -318,8 +318,7 @@ static int ensure_init(void) {
     int intel_legacy = c->props.vendorID == 0x8086 && c->props.apiVersion <= VK_MAKE_API_VERSION(0, 1, 3, 215);
     int dv_on = dv && *dv ? strcmp(dv, "0") != 0 : !intel_legacy;
     P.dyn_vi = dv_on && c->has_vertex_input_dynamic_state && PROC(set_vi, "vkCmdSetVertexInputEXT");
-    const char *vi = cfg_value("XC2_PIPE_VI");
-    P.vi_mode = !strcmp(vi, "check") ? 3 : !strcmp(vi, "ab") ? 2 : !strcmp(vi, "1");
+    P.vi_mode = cfg_pipe_mode("XC2_PIPE_VI");
     if (!dv_on && c->has_vertex_input_dynamic_state)
         rt_log("vk_pipeline: dynamic vertex input off (%s)", dv && *dv ? "XC2_VK_DYN_VERTEX=0" : "Intel's older Windows driver draws nothing with it");
     if (c->has_eds3) {

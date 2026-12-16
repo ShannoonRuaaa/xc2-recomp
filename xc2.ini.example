@@ -144,6 +144,12 @@
 # bind_skip = 1
 # shader_memo = 1
 # pipe_memo = 1
+# Optional replay optimizations. Restart after changing these. Choose 0, 1, check or ab.
+# An explicit pipe_keep controls both settings, including individual environment overrides.
+# Leave pipe_keep commented to configure the two paths separately.
+# pipe_keep = 0
+# pipe_keygen = 0
+# pipe_vi = 0
 # tex_memo = 1
 # desc_template = 1
 # push_skip = 1

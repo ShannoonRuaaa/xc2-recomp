@@ -2931,10 +2931,7 @@ static int prepare_draw_once(VkExec *ex, int prim, int32_t count, int restart) {
     uint8_t fb = (uint8_t)((fbl & 0xff ? 1 : 0) | (fbl & 0x100 ? 2 : 0));
     uint8_t dmw = nvn_depth_minus_w() != 0;
     static int key_mode = -1;
-    if (key_mode < 0) {
-        const char *e = cfg_value("XC2_PIPE_KEYGEN");
-        key_mode = !strcmp(e, "check") ? 3 : !strcmp(e, "ab") ? 2 : !strcmp(e, "1");
-    }
+    if (key_mode < 0) key_mode = cfg_pipe_mode("XC2_PIPE_KEYGEN");
     // The bind ops invalidate last_ready for blend, colour, mask, multisample and vertex writes.
     // Compare the fields written outside the bind ops here. XC2's varying repair also reads
     // polygon mode, cull and the depth test/write flags (gkey_fill and cloud_volume_composite).

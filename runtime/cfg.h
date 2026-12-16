@@ -62,6 +62,8 @@ const CfgMeta *cfg_meta_at(int i);
 // prefix, like cfg_get; a name without a row is a bug (rt_fatal). A row with an empty default has no fixed value: its
 // consumer reads cfg_get and keeps its own "unset" branch. An empty value counts as unset.
 const char *cfg_value(const char *name);
+// PIPE_KEYGEN or PIPE_VI with PIPE_KEEP override. 0 off, 1 on, 2 A/B, 3 verify.
+int cfg_pipe_mode(const char *member);
 // cfg_value parsed. A set value that does not parse (int: whole string; double: strtod) gives the default's number.
 // cfg_bool: "0" is false, anything else true.
 int cfg_int(const char *name);
