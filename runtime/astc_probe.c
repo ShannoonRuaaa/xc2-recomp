@@ -125,6 +125,8 @@ static int gpu_decode(VkCtx *c, const uint8_t *blk, size_t n0, size_t n1, uint32
     uint8_t *stg = vk_staging((n0 + n1) * 16, &sb, NULL);
     uint8_t *rmap = vk_staging(t0 + t1, &rb, &ra), *imap = vk_staging(t0 + t1, &ib, &ia);
     memcpy(stg, blk, (n0 + n1) * 16);
+    int assist = out_img && vk_astc_aux_available(w0, h0);
+    int submitted = assist && vk_astc_aux_start(blk, w0, h0, bw, bh, srgb);
     to_general(cb, im.img);
     VkAstcRegion ar[2] = {{.src = 0, .w = w0, .h = h0, .slices = depth, .level = 0},
                           {.src = n0 * 16, .w = w1, .h = h1, .slices = 1, .level = 1}};
@@ -133,6 +135,12 @@ static int gpu_decode(VkCtx *c, const uint8_t *blk, size_t n0, size_t n1, uint32
     barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, ALL_RW);
     VkBufferImageCopy cp[2] = {{.bufferOffset = 0, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {w0, h0, depth}},
                                {.bufferOffset = t0, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 1, 0, 1}, .imageExtent = {w1, h1, 1}}};
+    // Keep the renderer's independent readback. Replace only level zero with
+    // the helper's result and compare both paths with the CPU below.
+    if (assist) {
+        if (!submitted || !vk_astc_aux_copy(cb, im.img, cp[0])) ok = 0;
+        barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, ALL_RW);
+    }
     vkCmdCopyImageToBuffer(cb, im.img, VK_IMAGE_LAYOUT_GENERAL, ib, 2, cp);
     barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
     vk_upload_end();

@@ -82,6 +82,10 @@
 # ASTC texture decoding: native (the GPU's own ASTC support), gpu (a compute shader), cpu, or auto (native when the GPU
 # has it, gpu otherwise).
 # astc = auto
+# Experimental. Let a separate integrated Vulkan GPU decode large ASTC textures while the discrete GPU renders.
+# Requires both adapters visible to Vulkan and GPU decoding. Native ASTC stays native. Copies through system
+# memory may cost more than decoding on the renderer. Leave off unless a measured comparison helps.
+# astc_igpu = 0
 # Split large compute decodes into bands to limit scratch to 16 MiB per upload and
 # 32 MiB of idle buffers. Extra dispatches may cost time. Defaults to 1 on compact,
 # 0 otherwise. Restart after changing. Native and CPU decoding are unaffected.

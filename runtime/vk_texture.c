@@ -1000,6 +1000,7 @@ static void upload_m(Tex *e, const uint8_t *mask) {
     uint32_t levels = linear ? 1 : e->pub.levels, layers = linear ? 1 : e->pub.layers;
     int astc = e->f.astc_bw != 0, rgb = e->f.expand_rgb;
     int agpu = astc && vk_astc_gpu(), acheck = agpu && vk_astc_mode() == VK_ASTC_CHECK;   // raw blocks to the GPU
+    int helper = 0;
     uint32_t n = levels * layers, k = 0;
     up_ensure((int)n);
     VkBufferImageCopy *rg = up_rg;
@@ -1035,7 +1036,10 @@ static void upload_m(Tex *e, const uint8_t *mask) {
             int tmp_owned = 0;
             uint8_t *dst = stg + rg[k].bufferOffset,
                     *tmp = (astc && !agpu) || rgb ? up_tmp_get(raw, &tmp_owned) : NULL;
-            if (!tmp && !acheck) {   // straight into staging: nothing reads it before the batch's flush
+            // Dispatch the first eligible region while preparing the remaining mips.
+            // Keep the original compressed blocks in staging for renderer fallback.
+            int assist = agpu && !acheck && !k && sl == 1 && vk_astc_aux_available(w, h);
+            if (!tmp && !acheck && !assist) {   // straight into staging: nothing reads it before the batch's flush
                 tj_add(d, lv, ly, t->mem, dst, rb, raw, e->pub.addr, &t->L);
             } else if (nvn_deswizzle_L(d, &t->L, lv, ly, t->mem, tmp ? tmp : dst, rb)) {
                 log_limited(&n_bad, "texture %#llx fmt %#x target %d: level %u layer %u has no CPU layout; uploaded as zeros",
@@ -1043,6 +1047,7 @@ static void upload_m(Tex *e, const uint8_t *mask) {
                 memset(tmp ? tmp : dst, 0, raw);
             }
             if (agpu) {
+                if (assist) helper = vk_astc_aux_start(dst, w, h, bw, bh, e->f.astc_srgb);
                 ar[k] = (VkAstcRegion){.src = rg[k].bufferOffset + stg_off, .w = w, .h = h, .slices = sl, .level = lv, .layer = ly};
             } else if (astc) {
                 uint64_t a0 = perf_begin();
@@ -1067,7 +1072,9 @@ static void upload_m(Tex *e, const uint8_t *mask) {
     int checked = 0;
     if (agpu) {
         uint64_t a0 = perf_begin();
-        checked = vk_astc_record(cb, sb, total + stg_off, ar, (int)n, e->f.astc_bw, e->f.astc_bh, e->f.astc_srgb,
+        int first = helper && vk_astc_aux_copy(cb, e->pub.image, rg[0]);
+        checked = (int)n == first || vk_astc_record(cb, sb, total + stg_off, ar + first, (int)n - first,
+                                 e->f.astc_bw, e->f.astc_bh, e->f.astc_srgb,
                                  e->pub.image, e->pub.aspect, rbuf);   // the regions name arena offsets: the range includes stg_off
         perf_end(PERF_ASTC, a0);
         if (!checked)
