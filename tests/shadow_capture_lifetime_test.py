@@ -95,6 +95,10 @@ class ShadowCaptureLifetimeTest(unittest.TestCase):
                 run = subprocess.run([str(self.exe), mode], capture_output=True, text=True, timeout=10)
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
+    def test_finalization_removes_pending_mirror_retry(self):
+        run = subprocess.run([str(self.exe), 'pending-retry'], capture_output=True, text=True, timeout=10)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
     def test_unused_pool_does_not_wait_for_the_gpu(self):
         run = subprocess.run([str(self.exe), 'unused'], capture_output=True, text=True, timeout=10)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)

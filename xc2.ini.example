@@ -111,6 +111,9 @@
 # Restart to apply. Zero MiB disables the simulation. Zero frames keeps it active throughout.
 # vram_limit_mib = 0
 # vram_limit_frames = 0
+# Experimental. Give pools refused a GPU mirror for lack of space another chance after
+# pressure subsides. At most one retry per presented frame. Off by default. Restart to apply.
+# mem_mirror_retry = 0
 # Optional texture-only Vulkan pool. Restart to apply. 0 keeps the shared allocator.
 # 1..1024 MiB per block. Try 64 to separate small textures from long-lived buffers.
 # Images at least a quarter block in size get their own allocations. Very small

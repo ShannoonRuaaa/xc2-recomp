@@ -1706,6 +1706,68 @@ static int test_xfb(const GfxBackend *b, uint8_t *guest, int *n_floats) {
     return 0;
 }
 
+// Run on an integrated device with XC2_MEMORY=mirror and a one-frame, 1 MiB
+// simulated budget. The same import must survive the transition, including
+// writes made while it had no mirror. No shader census or game files needed.
+static int test_retry(const GfxBackend *b, uint8_t *guest) {
+    uint8_t *m = guest + 0xC00000;
+    pool_t pool = {.magic = NVN_POOL_MAGIC, .flags = 0x22, .mem = m, .size = 0x100000, .game_mem = m};
+    CHECK(b->pool_init(&pool), "retry pool init");
+    uint64_t a = (uint64_t)(uintptr_t)m;
+    int before = vk_mem_mirror_probe(a);
+    static _Alignas(8) uint8_t stream[128];
+    const p_clear_buf fill = {a, 4096, 0x35353535u, 0};
+    uint8_t *p = put(stream, OP_BEGIN, NULL, 0);
+    p = put(p, OP_CLEAR_BUF, &fill, sizeof fill);
+    CHECK(xf_submit(b, stream, p), "retry fill timed out");
+    int w, h;
+    CHECK(!test_present(b, guest, &w, &h), "retry present failed");
+    memset(m + 128, 0x92, 128);
+    const p_copy_b2b copy = {a, a + 4096, 4096};
+    p = put(stream, OP_BEGIN, NULL, 0);
+    p = put(p, OP_COPY_B2B, &copy, sizeof copy);
+    CHECK(xf_submit(b, stream, p), "retry copy timed out");
+    int after = vk_mem_mirror_probe(a);
+    for (int i = 0; i < 4096; ++i) {
+        int expected = i >= 128 && i < 256 ? 0x92 : 0x35;
+        CHECK(m[4096 + i] == expected, "retry copy at %d: got %02x, expected %02x", i, m[4096 + i], expected);
+    }
+    b->pool_fini(&pool);
+    printf("probe-mirror: same pool before=%d after=%d, 4096 bytes verified\n", before, after);
+    CHECK(!before, "no initial refusal, use an integrated device and XC2_VRAM_LIMIT_MIB=1");
+    CHECK(after == cfg_bool("XC2_MEM_MIRROR_RETRY"), "unexpected mirror state after pressure ended");
+    return 0;
+}
+
+int probe_mirror(void) {
+    main_tid = plat_thread_id();
+    const GfxBackend *b = &gfx_vulkan_backend;
+    uint64_t heap = 0, first = 0, last = 0;
+    CHECK(!mem_set_heap_size(32ull << 20, &heap) && heap, "mirror probe heap");
+    uint8_t *guest = (uint8_t *)(uintptr_t)heap;
+    int bytes = 0;
+    int bad = test_sync(b, guest, &first, &last);
+    if (!bad && !vk_mirror_on) {
+        printf("probe-mirror: XC2_MEMORY=mirror required\n");
+        bad = 1;
+    }
+    if (!bad && vk_ctx()->budget_cap) {
+        if (vk_ctx()->budget_frames != 1) {
+            printf("probe-mirror: set XC2_VRAM_LIMIT_FRAMES=1 for recovery\n");
+            bad = 1;
+        } else bad = test_retry(b, guest);
+    }
+    if (!bad) bad = test_mirror(b, guest, &bytes);
+    b->finish();
+    vk_pipeline_shutdown();
+    vk_exec_draw_shutdown();
+    vk_exec_xfer_shutdown();
+    vk_backend_shutdown();
+    bad |= vk_validation_errors_total() != 0;
+    printf("probe-mirror: %s (%d ordinary mirror bytes compared)\n", bad ? "FAILED" : "passed", bytes);
+    return bad;
+}
+
 int probe_vkexec(void) {
     layouts_equal = 0;
     main_tid = plat_thread_id();

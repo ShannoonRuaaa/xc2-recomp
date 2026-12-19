@@ -57,6 +57,8 @@ typedef struct PoolRec {
     uint8_t untracked;                 // the last dirty scan found no write watch over it
     // VRAM mirror (POOL_IMPORT, "VRAM mirror" below). mstate and mbuf change on the replay thread only.
     uint8_t mstate;                    // MS_NONE until the first buffer use, then MS_ON or MS_REFUSED
+    uint8_t retry_reason, retry_shift;   // replay: refusal reason + 1 while waiting for memory, backoff exponent
+    uint64_t retry_frame, retry_fence;   // earliest retry and last submission using the import
     uint8_t mhost;                     // MS_ON: the mirror is in host memory (it did not fit the VRAM budget)
     VkBuffer mbuf;                     // MS_ON: copy of [import_lo, import_hi), same offsets as buf
     VmaAllocation malloc_;
@@ -73,6 +75,7 @@ typedef struct PoolRec {
     volatile uint8_t stouched;         // on the touched list: the GPU may use it in the submission being recorded
 } PoolRec;
 
+static void retry_remove(PoolRec *r);
 static void mirror_forget(PoolRec *r);   // pool_lock exclusive: off the mirrored list
 static int shadow_on;                    // shadow mode: imported pools get shadow storage instead (vk_mem_class_log)
 static int shadow_is_on(void) { return __atomic_load_n(&shadow_on, __ATOMIC_RELAXED); }   // set at init (mirror_mode) and latched on by shadow_fallback at runtime
@@ -348,6 +351,7 @@ void vk_pool_fini(pool_t *p) {
     int had = pidx_remove(&pool_index, p, &e);
     if (had) pool_gen_bump_range(e.lo, e.hi);
     PoolRec *r = had ? e.buf : NULL;
+    if (r && r->retry_reason) retry_remove(r);
     if (r && r->mstate == MS_ON) mirror_forget(r);
     if (r && r->kind == POOL_PHYS) {
         for (int i = 0; i < nphys; i++)
@@ -1689,6 +1693,10 @@ enum { MR_BUDGET, MR_UNTRACKED, MR_OVERLAP, MR_ALLOC, MR_N };
 
 int vk_mirror_on;
 static int mirror_verify;
+static int mirror_retry, retry_cursor;
+static unsigned retry_count;
+static uint64_t retry_next, recording_fence;
+static void live_read(uint64_t fence);
 static int mirror_lazy = 1;            // XC2_MIRROR_LAZY: mirrors keep only the granules used as buffers
 static volatile int64_t m_gran_n, m_gran_bytes;   // granules first used, over the run
 static int mirror_gap = 2;             // pre-snap: hot pools at most this many 2 MiB regions apart share one query
@@ -1866,6 +1874,7 @@ static void mirror_mode(int discrete, int host_import, uint32_t vendor, int gpu_
     }
     vk_mirror_on = mode > 0;
     mirror_verify = mode == 2;
+    mirror_retry = vk_mirror_on && cfg_bool("XC2_MEM_MIRROR_RETRY");
     const char *g = cfg_get("XC2_MIRROR_GAP");
     mirror_gap = g && *g ? atoi(g) : 2;
     if (mirror_gap < 0) mirror_gap = 0;
@@ -1979,8 +1988,28 @@ static void mbarrier(VkCommandBuffer cb, VkPipelineStageFlags2 ss, VkAccessFlags
     vkCmdPipelineBarrier2(cb, &di);
 }
 
-static void refuse(PoolRec *r, int why, const char *what) {
-    r->mstate = MS_REFUSED;
+// Replay owns the records until vk_be_pool_fini drains it. Use the existing live pool
+// index rather than keeping extra pointers to records that can be destroyed.
+static void retry_remove(PoolRec *r) {
+    int why = r->retry_reason - 1;
+    r->retry_reason = 0;
+    __atomic_sub_fetch(&retry_count, 1, __ATOMIC_RELAXED);
+    plat_add64(&m_refused_bytes[why], -(int64_t)(r->import_hi - r->import_lo));
+    plat_dec64(&m_refused_n[why]);
+}
+
+static void refuse(PoolRec *r, int why, const char *what, int temporary) {
+    __atomic_store_n(&r->mstate, MS_REFUSED, __ATOMIC_RELEASE);
+    int previous = r->retry_reason;
+    if (mirror_retry && temporary) {
+        uint64_t frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+        const VkCtx *c = vk_ctx();
+        r->retry_frame = frame + (30u << r->retry_shift);
+        if (r->retry_shift < 6) ++r->retry_shift;
+        if (c->budget_cap && frame < c->budget_frames && c->budget_frames < r->retry_frame)
+            r->retry_frame = c->budget_frames;
+        if (previous == why + 1) return;
+    }
     uint64_t n = r->import_hi - r->import_lo;
     if (plat_inc64(&m_refused_n[why]) <= 4) {
         char f[160];
@@ -1989,13 +2018,18 @@ static void refuse(PoolRec *r, int why, const char *what) {
                f, what);
     }
     plat_add64(&m_refused_bytes[why], (int64_t)n);
+    if (previous) retry_remove(r);
+    if (mirror_retry && temporary) {
+        r->retry_reason = (uint8_t)(why + 1);
+        __atomic_add_fetch(&retry_count, 1, __ATOMIC_RELAXED);
+    }
 }
 
 // Replay thread: the pool's mirror on its first buffer use.
 static void mirror_create(PoolRec *r) {
     VkCtx *c = vk_ctx();
     uint64_t n = r->import_hi - r->import_lo;
-    r->mstate = MS_REFUSED;
+    __atomic_store_n(&r->mstate, MS_REFUSED, __ATOMIC_RELEASE);
     __atomic_add_fetch(&mirror_gen, 1, __ATOMIC_RELEASE);
     if (r->kind != POOL_IMPORT || !r->buf || !n) return;
     plat_mutex_lock_shared(&pool_lock);
@@ -2005,9 +2039,9 @@ static void mirror_create(PoolRec *r) {
                 (i + 1 == pool_index.n || pool_index.e[i + 1].lo >= pool_index.e[i].hi);
     plat_mutex_unlock_shared(&pool_lock);
     if (i < 0) return;   // finalized meanwhile
-    if (!alone) return refuse(r, MR_OVERLAP, "it overlaps another pool");
+    if (!alone) return refuse(r, MR_OVERLAP, "it overlaps another pool", 0);
     uint64_t r0 = r->import_lo >> SNAP_SHIFT, r1 = (r->import_hi - 1) >> SNAP_SHIFT;
-    if (r1 >= SNAP_REGIONS) return refuse(r, MR_UNTRACKED, "outside the write-watched address space");
+    if (r1 >= SNAP_REGIONS) return refuse(r, MR_UNTRACKED, "outside the write-watched address space", 0);
     uint64_t used, budget;
     int exact, host = 0;
     if (vk_mem_vram(&used, &budget, &exact)) {
@@ -2022,7 +2056,7 @@ static void mirror_create(PoolRec *r) {
             char why[128];
             snprintf(why, sizeof why, "its %.1f MiB mirror does not fit the VRAM budget (%.0f of %.0f MiB in use)",
                      n / 1048576.0, used / 1048576.0, budget / 1048576.0);
-            return refuse(r, MR_BUDGET, why);
+            return refuse(r, MR_BUDGET, why, 1);
         }
     }
     plat_mutex_lock(&gen_lock);
@@ -2031,7 +2065,7 @@ static void mirror_create(PoolRec *r) {
     for (uint64_t k = r0; k <= r1; k++) untracked |= snap_untracked[k];
     r->mgen = gen_now;   // the whole-range copy below holds every write observed so far
     plat_mutex_unlock(&gen_lock);
-    if (untracked) return refuse(r, MR_UNTRACKED, "its range is not write-watched");
+    if (untracked) return refuse(r, MR_UNTRACKED, "its range is not write-watched", 0);
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = n, .usage = pool_usage(c),
                              .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
@@ -2043,7 +2077,7 @@ static void mirror_create(PoolRec *r) {
         char why[96];
         snprintf(why, sizeof why, "%s allocation of %.1f MiB failed (%d)", host ? "host" : "device-local",
                  n / 1048576.0, (int)res);
-        return refuse(r, MR_ALLOC, why);
+        return refuse(r, MR_ALLOC, why, res == VK_ERROR_OUT_OF_DEVICE_MEMORY || res == VK_ERROR_OUT_OF_HOST_MEMORY);
     }
     r->mhost = (uint8_t)host;
     if (mirror_lazy) {   // before the pool goes on the mirrored list: the capture reads gsub from then on
@@ -2072,6 +2106,37 @@ static void mirror_create(PoolRec *r) {
     }
     plat_inc64(&m_live_n);
     plat_add64(&m_live_bytes, (int64_t)n);
+}
+
+// Only change buffers before a submission. A CPU-staged first copy must see the
+// last GPU write to the import, including completion work for a shadow pool.
+static void retry_mirror(uint64_t fence) {
+    if (!__atomic_load_n(&retry_count, __ATOMIC_RELAXED)) return;
+    uint64_t frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+    if (frame < retry_next) return;
+    retry_next = frame + 1;
+    uint64_t done = vk_sync_fence_done();
+    PoolRec *chosen = NULL;
+    plat_mutex_lock_shared(&pool_lock);
+    for (int i = 0; i < pool_index.n && i < 64; ++i) {
+        if (retry_cursor >= pool_index.n) retry_cursor = 0;
+        PoolRec *r = pool_index.e[retry_cursor++].buf;
+        if (r->retry_reason && frame >= r->retry_frame && done >= r->retry_fence) {
+            chosen = r;
+            break;
+        }
+    }
+    plat_mutex_unlock_shared(&pool_lock);
+    if (!chosen) return;
+    mirror_create(chosen);   // rechecks overlap, tracking and the current budget
+    if (chosen->mstate == MS_ON) {
+        // Captures already queued may predate promotion. Keep the live-read guard
+        // through this submission even if this is the last outstanding refusal.
+        live_read(fence);
+        retry_remove(chosen);
+        rt_log("mem: mirror recovered at frame %llu (%.1f MiB)", (unsigned long long)frame,
+               (chosen->import_hi - chosen->import_lo) / 1048576.0);
+    }
 }
 
 static void mirror_forget(PoolRec *r) {
@@ -2464,14 +2529,21 @@ static void mirror_touch(PoolRec *r, uint64_t off, uint64_t n) {
 void vk_mem_use(VkMemSpan *sp, uint64_t n) {
     PoolRec *r = sp->pool;
     if (r->mstate == MS_NONE) mirror_create(r);
-    if (r->mstate != MS_ON) return;
+    if (r->mstate != MS_ON) {
+        if (r->retry_reason) r->retry_fence = recording_fence;
+        return;
+    }
     sp->buffer = r->mbuf;
     mirror_touch(r, sp->offset, n);
 }
 
 void vk_mem_pick(VkMemSpan *sp, uint64_t n) {
     PoolRec *r = sp->pool;
-    if (!r || r->mstate != MS_ON) return;
+    if (!r) return;
+    if (r->mstate != MS_ON) {
+        if (r->retry_reason) r->retry_fence = recording_fence;
+        return;
+    }
     sp->buffer = r->mbuf;
     mirror_touch(r, sp->offset, n);
 }
@@ -2872,6 +2944,8 @@ void vk_mem_mirror_begin(void *cap, uint64_t fence) {
     __atomic_add_fetch(&mirror_gen, 1, __ATOMIC_RELEASE);
     mepoch = vk_texture_epoch();
     mrep.subs++;
+    recording_fence = fence;
+    if (mirror_retry) retry_mirror(fence);
     if (mirror_wb_diff) {   // the last submission's prologues are recorded: its ranges are done with
         nwbl = wsnap_n = 0;
         wsnap_last = 0;
@@ -3781,6 +3855,9 @@ void vk_mem_shutdown(void) {
     plat_mutex_lock(&pool_lock);
     for (int i = 0; i < pool_index.n; i++) destroy_rec(c, pool_index.e[i].buf);
     pool_index.n = 0;
+    for (int i = 0; i < MR_N; ++i) m_refused_n[i] = m_refused_bytes[i] = 0;
+    retry_count = retry_cursor = 0;
+    retry_next = recording_fence = 0;
     nm = npend = nwbl = wsnap_n = 0;   // mirrors went with their pools
     wbj = NULL;   // its completion owns it
     plat_mutex_lock(&redo_lock);

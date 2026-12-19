@@ -10,6 +10,7 @@ _Noreturn void fixture_unexpected(void) {
 }
 void vk_texture_jobs_wait(void) {}
 static VkCtx ctx;
+GfxStats gfx_counters;
 static VkBuffer in_flight;
 // The fake queue retains uses until QueueWaitIdle, even after host recording ends.
 static int waits, copies, destroys;
@@ -195,6 +196,11 @@ int main(int argc, char **argv) {
     r->salloc = (VmaAllocation)(uintptr_t)3;
     r->buf = (VkBuffer)(uintptr_t)2;
     index_put(r);
+    if (!strcmp(argv[1], "pending-retry")) {
+        mirror_retry = 1;
+        refuse(r, MR_BUDGET, "fixture", 1);
+        if (retry_count != 1 || m_refused_bytes[MR_BUDGET] != sizeof guest) return 45;
+    }
     s_live_n = 1;
     s_live_bytes = sizeof guest;
     // This models a capture of an unrelated pool, with no call to resolve_locked.
@@ -211,6 +217,7 @@ int main(int argc, char **argv) {
     // The backend has drained recording/submission before entering the finalizer.
     // Its hidden copy can still be in flight on the fake GPU.
     vk_pool_fini(&key);
+    if (retry_count || m_refused_n[MR_BUDGET] || m_refused_bytes[MR_BUDGET]) return 46;
     if (destroys != 1 || waits != staged || copies != staged) {
         fprintf(stderr, "wrong counts %d %d %d\n", destroys, waits, copies);
         return 43;
