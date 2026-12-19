@@ -409,7 +409,7 @@ static void back_units(uint64_t first, uint64_t end) {
         while (stop < end && !__atomic_load_n(&backed[stop], __ATOMIC_RELAXED)) ++stop;
         uint64_t bytes = (stop - first) * HEAP_UNIT;
         commit(L.heap.base + first * HEAP_UNIT, bytes, "guest heap");
-        backed_bytes += bytes;
+        __atomic_add_fetch(&backed_bytes, bytes, __ATOMIC_RELAXED);
         while (first < stop) __atomic_store_n(&backed[first++], 1, __ATOMIC_RELEASE);
     }
 }
@@ -456,7 +456,7 @@ static int heap_fault(uint64_t a) {
 void mem_heap_report(void) {
     if (!lazy_heap) return;
     plat_mutex_lock(&heap_lock);
-    uint64_t size = mem_heap_committed(), bytes = backed_bytes, faults = heap_faults, ns = heap_fault_ns;
+    uint64_t size = mem_heap_committed(), bytes = __atomic_load_n(&backed_bytes, __ATOMIC_RELAXED), faults = heap_faults, ns = heap_fault_ns;
     plat_mutex_unlock(&heap_lock);
     rt_log("memory: lazy heap %llu of %llu MiB committed, %llu faults, %.2f ms total",
            (unsigned long long)(bytes >> 20), (unsigned long long)(size >> 20),
@@ -567,6 +567,16 @@ static uint64_t image_bytes(void) {
 static int overlaps(uint64_t a, uint64_t n, uint64_t b, uint64_t m) { return a < b + m && b < a + n; }
 static int inside(uint64_t a, uint64_t n, RtRange r) { return a >= r.base && n <= r.size && a - r.base <= r.size - n; }
 
+// Advisory snapshot for optional GPU allocations. Never wait for a guest
+// fault handler while holding a graphics lock. A concurrent resize or first
+// touch may change either counter between reads.
+uint64_t mem_heap_uncommitted(void) {
+    if (!lazy_heap) return 0;
+    uint64_t size = mem_heap_committed();
+    uint64_t done = __atomic_load_n(&backed_bytes, __ATOMIC_RELAXED);
+    return size > done ? size - done : 0;
+}
+
 // The heap block's committed size (SetHeapSize's last value). Read without the memory lock: the replay recorder reads it
 // on the game's own threads, which are the only ones that change it.
 uint64_t mem_heap_committed(void) { return __atomic_load_n(&heap_size, __ATOMIC_ACQUIRE); }
@@ -585,7 +595,8 @@ uint32_t mem_set_heap_size(uint64_t size, uint64_t *addr) {
     if (size < heap_size) decommit(L.heap.base + size, heap_size - size, "heap");
     if (lazy_heap) {
         for (uint64_t i = size / HEAP_UNIT; i < heap_size / HEAP_UNIT; ++i)
-            if (__atomic_exchange_n(&backed[i], 0, __ATOMIC_RELEASE)) backed_bytes -= HEAP_UNIT;
+            if (__atomic_exchange_n(&backed[i], 0, __ATOMIC_RELEASE))
+                __atomic_sub_fetch(&backed_bytes, HEAP_UNIT, __ATOMIC_RELAXED);
     }
     __atomic_store_n(&heap_size, size, __ATOMIC_RELEASE);
     if (lazy_heap) plat_mutex_unlock(&heap_lock);

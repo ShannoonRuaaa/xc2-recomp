@@ -10,7 +10,8 @@ void rt_log(const char *fmt, ...) { (void)fmt; }
 static uint64_t tick, available;
 static int queries;
 uint64_t plat_now_ns(void) { return tick * 1000000; }
-uint64_t plat_available_ram(void) { ++queries; return available; }
+uint64_t mem_heap_uncommitted(void) { return 8192; }
+uint64_t plat_available_ram(uint64_t pending) { assert(pending == 8192); ++queries; return available; }
 
 static void test_reserve(void) {
     assert(mirror_ram_fits(0, UINT64_MAX) && !queries);

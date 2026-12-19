@@ -13,7 +13,8 @@ static uint64_t clock_ns;
 static unsigned ram_queries;
 static uint64_t available;
 uint64_t plat_now_ns(void) { return clock_ns; }
-uint64_t plat_available_ram(void) { ++ram_queries; return available; }
+uint64_t mem_heap_uncommitted(void) { return 8192; }
+uint64_t plat_available_ram(uint64_t pending) { assert(pending == 8192); ++ram_queries; return available; }
 
 static void check_ram_policy(void) {
     assert(texture_ram_budget(10, 100, 5, 0) == 100);

@@ -690,7 +690,7 @@ static uint64_t texture_ram_sample(unsigned percent, uint32_t epoch) {
     static _Thread_local uint64_t available, refresh;
     uint64_t now = plat_now_ms();
     if (now >= refresh) {
-        available = plat_available_ram();
+        available = plat_available_ram(mem_heap_uncommitted());
         refresh = now + 250;
     }
     return available;

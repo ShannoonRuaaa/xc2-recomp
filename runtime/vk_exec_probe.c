@@ -1757,7 +1757,7 @@ int probe_mirror(int reserve_test) {
     }
     if (!bad && reserve_test) {
         // Force refusal with a threshold above available RAM, without consuming any extra RAM.
-        if (vk_ctx()->budget_cap || vk_ctx()->ram_reserve <= plat_available_ram()) {
+        if (vk_ctx()->budget_cap || vk_ctx()->ram_reserve <= plat_available_ram(mem_heap_uncommitted())) {
             printf("probe-reserve: disable VRAM simulation and set XC2_MEM_RESERVE_MIB above available RAM\n");
             bad = 1;
         } else bad = test_retry(b, guest, 1);

@@ -8,7 +8,8 @@ GfxStats gfx_counters;
 static VmaBudget measured;
 static uint64_t available;
 static unsigned samples;
-uint64_t plat_available_ram(void) { ++samples; return available; }
+uint64_t mem_heap_uncommitted(void) { return 8192; }
+uint64_t plat_available_ram(uint64_t pending) { assert(pending == 8192); ++samples; return available; }
 void vmaGetHeapBudgets(VmaAllocator a, VmaBudget *out) {
     (void)a;
     out[0] = measured;

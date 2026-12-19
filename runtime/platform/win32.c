@@ -1721,10 +1721,10 @@ void plat_gpu_load(PlatLoad *l, float *load_pct, float *vram_used_mb) {
     free(it);
 }
 
-uint64_t plat_available_ram(void) {
+uint64_t plat_available_ram(uint64_t pending_commit) {
     MEMORYSTATUSEX ms = {.dwLength = sizeof ms};
     if (!GlobalMemoryStatusEx(&ms)) return UINT64_MAX;
-    return ms.ullAvailPhys < ms.ullAvailPageFile ? ms.ullAvailPhys : ms.ullAvailPageFile;
+    return plat_ram_room(ms.ullAvailPhys, ms.ullAvailPageFile, pending_commit);
 }
 
 void plat_mem_info(float *used_mb, float *total_mb, float *proc_mb) {

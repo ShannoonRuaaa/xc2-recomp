@@ -1700,7 +1700,7 @@ static int mirror_ram_fits(uint64_t reserve, uint64_t bytes) {
     if (!reserve) return 1;
     uint64_t now = plat_now_ms();
     if (now >= ram_refresh) {
-        ram_remaining = plat_available_ram();
+        ram_remaining = plat_available_ram(mem_heap_uncommitted());
         ram_refresh = now + 250;
     }
     return vk_ram_fits(ram_remaining, reserve, bytes);

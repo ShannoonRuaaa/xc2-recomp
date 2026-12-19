@@ -1779,7 +1779,8 @@ void plat_gpu_load(PlatLoad *l, float *load_pct, float *vram_used_mb) {
     if (read_u64_file(path, &v)) *vram_used_mb = (float)(v >> 20);
 }
 
-uint64_t plat_available_ram(void) {
+uint64_t plat_available_ram(uint64_t pending_commit) {
+    (void)pending_commit;   // MemAvailable reports physical capacity, not commit room.
     FILE *f = fopen("/proc/meminfo", "r");
     if (!f) return UINT64_MAX;
     char line[128];
