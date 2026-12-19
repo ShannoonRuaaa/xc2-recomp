@@ -103,6 +103,8 @@
 # Above this percentage of the device-local memory budget, retire up to 32 older reloadable
 # textures every eight submissions. Try 90 on memory-constrained GPUs. Zero disables this check.
 # Drivers without budget reporting use allocator block sizes against local heap capacity.
+# With mem_reserve_mib enabled on a shared-memory GPU, the percentage applies
+# to the smaller of the device budget and current use plus RAM above the reserve.
 # tex_vram_pressure = 0
 # Diagnostic only. Simulate a smaller local GPU budget for mirror placement, texture pressure
 # and headroom reservations. Does not allocate ballast or cap actual system RAM or VRAM use.
@@ -115,7 +117,8 @@
 # pressure subsides. At most one retry per presented frame. Off by default. Restart to apply.
 # mem_mirror_retry = 0
 # On shared-memory GPUs, leave this much available system RAM (MiB) when
-# considering new mirrors and spare blocks. Zero disables this advisory check.
+# considering new mirrors, spare blocks and released textures (when tex_vram_pressure
+# is enabled). Zero disables this advisory check.
 # Required allocations can still use RAM. Restart to apply.
 # mem_reserve_mib = 0
 # Optional texture-only Vulkan pool. Restart to apply. 0 keeps the shared allocator.

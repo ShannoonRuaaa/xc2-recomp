@@ -672,9 +672,33 @@ static uint64_t retire_local(VkCtx *c, Tex *e) {
     return size;
 }
 
+// A shared-memory device can exhaust system RAM before its Vulkan budget.
+// Reduce the policy ceiling only, leaving actual telemetry untouched. Compare
+// the gap before adding so even a very large OS reading cannot wrap the sum.
+static uint64_t texture_ram_budget(uint64_t used, uint64_t budget, uint64_t available, uint64_t reserve) {
+    if (!reserve || available == UINT64_MAX || used >= budget) return budget;
+    uint64_t room = available > reserve ? available - reserve : 0;
+    return room < budget - used ? used + room : budget;
+}
+
+// Sample outside tex_lock. The submitter may change when asynchronous replay
+// is disabled, so each submitting thread owns its own short-lived reading.
+static uint64_t texture_ram_sample(unsigned percent, uint32_t epoch) {
+    if (!percent || epoch % PRESSURE_INTERVAL) return UINT64_MAX;
+    const VkCtx *c = vk_ctx();
+    if (!c || !c->ram_reserve) return UINT64_MAX;
+    static _Thread_local uint64_t available, refresh;
+    uint64_t now = plat_now_ms();
+    if (now >= refresh) {
+        available = plat_available_ram();
+        refresh = now + 250;
+    }
+    return available;
+}
+
 // Like trim_released, called at a submit boundary with tex_lock held. A texture
 // often comes back within a few submits. Give it a full interval before eviction.
-static void sweep_budget(unsigned percent) {
+static void sweep_budget(unsigned percent, uint64_t available) {
     if (!percent || percent > 100 || submit_epoch % PRESSURE_INTERVAL || !rel_head ||
         submit_epoch - rel_head->released_at < PRESSURE_INTERVAL) return;
     uint64_t used, budget;
@@ -683,7 +707,8 @@ static void sweep_budget(unsigned percent) {
     VkCtx *c = vk_ctx();
     if (!c) return;
     uint64_t measured = budget;
-    budget = vk_policy_budget(c, measured);
+    uint64_t device = vk_policy_budget(c, measured);
+    budget = texture_ram_budget(used, device, available, c->ram_reserve);
     uint64_t limit = budget / 100 * percent + budget % 100 * percent / 100;
     if (used <= limit) return;
 
@@ -712,7 +737,9 @@ static void sweep_budget(unsigned percent) {
     }
     if (dropped && (rt_trace & RT_TRACE_PERF))
         rt_log("perf: texture pressure: %.1f/%.1f MiB (%s), retired %u images (%u covered, %.1f MiB deferred)",
-               used / 1048576.0, budget / 1048576.0, budget != measured ? "simulated" : exact ? "driver" : "allocator", dropped, preferred, retired / 1048576.0);
+               used / 1048576.0, budget / 1048576.0, budget != device ? "system RAM" :
+               device != measured ? "simulated" : exact ? "driver" : "allocator",
+               dropped, preferred, retired / 1048576.0);
 }
 
 static uint64_t released_target(void) {
@@ -1746,14 +1773,15 @@ int vk_texture_slot_swz(int id, uint8_t swz[4]) {
 uint32_t vk_texture_epoch(void) { return __atomic_load_n(&submit_epoch, __ATOMIC_RELAXED); }
 
 void vk_texture_new_submit(void) {
-    lock();
-    static int pressure = -1;
+    static _Thread_local int pressure = -1;
     if (pressure < 0) {
         int value = cfg_int("XC2_TEX_VRAM_PRESSURE");
         pressure = value > 0 && value <= 100 ? value : 0;
     }
+    uint64_t available = pressure ? texture_ram_sample((unsigned)pressure, vk_texture_epoch()) : UINT64_MAX;
+    lock();
     if (mem_take_trim(TRIM_TEXTURES)) trim_released();
-    else if (pressure) sweep_budget((unsigned)pressure);
+    else if (pressure) sweep_budget((unsigned)pressure, available);
     if (!++submit_epoch) submit_epoch = 1;
     static uint64_t log_at;
     uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) / 60;

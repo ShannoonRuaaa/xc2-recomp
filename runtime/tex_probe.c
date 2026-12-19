@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "cfg.h"
 #include "host.h"
 #include "nvn_api.h"
 #include "tex.h"
@@ -518,6 +519,29 @@ static int test_textures(pool_t *tpool, pool_t *phys) {
     vk_texture_stats(NULL, NULL, &re1);
     GCHECK(re1 == re0 + 1, "storage rewritten: %llu re-uploads (want 1)", (unsigned long long)(re1 - re0));
     if (read_back(&t, 1, lin, 0, "RGBA8 ReadTexels from storage")) return 1;
+
+    // At this point the only texture is a reloadable CPU-backed image.
+    // Exercise both retention and recreation with the same data and device.
+    int pressure = cfg_int("XC2_TEX_VRAM_PRESSURE");
+    if (vk_ctx()->ram_reserve || pressure > 0) {
+        uint64_t before, young, aged, restored;
+        vk_texture_stats(&before, NULL, NULL);
+        vk_texture_release(&t);
+        for (unsigned i = 0; i < 7; ++i) vk_texture_new_submit();
+        vk_texture_stats(&young, NULL, NULL);
+        GCHECK(young == before, "newly released image retired too early");
+        for (unsigned i = 7; i < 16; ++i) vk_texture_new_submit();
+        vk_texture_stats(&aged, NULL, NULL);
+        GCHECK(aged == before || aged + 1 == before, "unexpected released image count");
+        GCHECK(pressure > 0 || aged == before, "texture pressure disabled but image retired");
+        GCHECK(vk_texture_get(&t), "failed to reacquire released image");
+        for (unsigned lv = 0; lv < 3; ++lv)
+            if (read_back(&t, lv, lin, 1, "RGBA8 after release")) return 1;
+        vk_texture_stats(&restored, NULL, NULL);
+        GCHECK(restored == before, "image count changed after reacquiring texture");
+        printf("probe-vkmem: released RGBA8 %s, three levels verified after reuse\n",
+               aged == before ? "retained" : "evicted");
+    }
 
     // BC1, 64x48: blocks uploaded as they are, read back from the image
     uint8_t *bl[4] = {0};
