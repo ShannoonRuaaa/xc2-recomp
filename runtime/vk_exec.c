@@ -633,6 +633,7 @@ static void pass_open(VkExec *ex, uint32_t fbl) {
     ex->in_pass = 1;
 }
 
+
 void vk_exec_pass_end(VkExec *ex) {
     if (!ex->in_pass) return;
     vk_exec_oq_pass_end(ex);
@@ -898,7 +899,7 @@ static void set_rt(VkExec *ex, const p_set_rt *r) {
 // A part also spans at least XC2_SPLIT_US (1000) of replay time: a split costs about 40 us of the render thread
 // (vkQueueSubmit2, a command buffer, the mirror prologue), and a fight frame of 2,000 draws made 15 parts on the 7900X;
 // a millisecond of recording is a fraction of a millisecond of GPU work, so the GPU still starts early.
-typedef struct { int draws; uint64_t ns; } SplitPolicy;
+typedef struct { int draws; uint64_t ns, first_ns; } SplitPolicy;
 static SplitPolicy split;
 static int split_draws, part_start;
 static uint64_t part_t0;
@@ -917,6 +918,15 @@ static void split_begin(void) {
         if (split_n < 0) split_n = 0;
         int us = cfg_int("XC2_SPLIT_US");
         normal = (SplitPolicy){split_n, us > 0 ? (uint64_t)us * 1000 : 0};
+        const char *first = getenv("XC2_SPLIT_FIRST_US");
+        if (first && *first && split_n && normal.ns) {
+            char *end = NULL;
+            long first_us = strtol(first, &end, 10);
+            if (end != first && !*end && first_us > 0 && first_us < us) {
+                normal.first_ns = (uint64_t)first_us * 1000;
+                rt_log("vk: first replay part minimum %ld us", first_us);
+            }
+        }
         rt_log("vk: replay command buffer split every %d draws between passes, parts of at least %d us%s", split_n,
                us > 0 ? us : 0, split_n ? "" : " (off)");
         mode = rt_knob("SPLIT_ALT", "0");
@@ -932,7 +942,8 @@ static void split_begin(void) {
 
 static void maybe_split(VkExec *ex) {
     if (ex->in_pass) return;
-    if (split.ns && kern_now_ns() - part_t0 < split.ns) return;   // split_draws stays: the next draw asks again
+    uint64_t minimum = !part_start && split.first_ns ? split.first_ns : split.ns;
+    if (minimum && kern_now_ns() - part_t0 < minimum) return;   // split_draws stays: the next draw asks again
     split_draws = 0;
     if (ex->recorded == part_start) return;
     ex->cb = vk_sync_split();

@@ -227,7 +227,9 @@
         { "label": "100%", "set": { "display/render_scale": "100" } },
         { "label": "75%", "set": { "display/render_scale": "75" } },
         { "label": "67%", "set": { "display/render_scale": "67" } },
-        { "label": "50%", "set": { "display/render_scale": "50" } }
+        { "label": "58%", "set": { "display/render_scale": "58" } },
+        { "label": "50%", "set": { "display/render_scale": "50" } },
+        { "label": "33%", "set": { "display/render_scale": "33" } }
       ],
       "defaults": { "display/render_scale": "game" }
     },

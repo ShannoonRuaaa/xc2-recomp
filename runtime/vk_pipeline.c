@@ -3474,7 +3474,7 @@ void vk_pipeline_shutdown(void) {
     vk_pipeline_save();
     plat_mutex_lock(&P.lock);
     vk_queue_lock();
-    vkDeviceWaitIdle(P.device);
+    vk_device_wait_idle(P.device);
     vk_queue_unlock();
     for (int i = 0; i < PIPE_BUCKETS; i++) {
         for (Pipe *p = pipes[i], *n; p; p = n) {

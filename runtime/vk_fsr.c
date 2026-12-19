@@ -107,7 +107,7 @@ static int ensure_images(VkCtx *c, uint32_t w, uint32_t h, int count) {
     if ((F.img[0] || F.img[1]) && (F.w != w || F.h != h)) {
         // Only a resize has to replace images that earlier presents may still read.
         vk_queue_lock();
-        vkDeviceWaitIdle(c->device);
+        vk_device_wait_idle(c->device);
         vk_queue_unlock();
         free_images(c);
     }
