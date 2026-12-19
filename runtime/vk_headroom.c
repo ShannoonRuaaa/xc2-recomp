@@ -23,6 +23,7 @@
 #include "host.h"
 #include "memory_pressure.h"
 #include "vk.h"
+#include "vk_budget.h"
 #include "platform/platform.h"
 
 #define HR_PERIOD_MS 500
@@ -68,8 +69,12 @@ static VkDeviceSize block_size(const VkCtx *c, uint32_t type) {
 static int room(const VkCtx *c, uint32_t type, VkDeviceSize block) {
     VmaBudget b[VK_MAX_MEMORY_HEAPS];
     vmaGetHeapBudgets(c->vma, b);
-    const VmaBudget *h = &b[c->mem_props.memoryTypes[type].heapIndex];
-    return h->budget && h->usage + 2 * block <= h->budget / 100 * 85;
+    uint32_t heap = c->mem_props.memoryTypes[type].heapIndex;
+    uint64_t budget = b[heap].budget;
+    if (c->mem_props.memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+        budget = vk_policy_budget(c, budget);
+    uint64_t limit = budget / 100 * 85;
+    return budget && b[heap].usage <= limit && block <= (limit - b[heap].usage) / 2;
 }
 
 static void drop_anchor(const VkCtx *c, uint32_t type) {

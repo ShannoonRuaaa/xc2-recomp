@@ -28,6 +28,7 @@
 #include "nvn_tex.h"
 #include "tex.h"
 #include "vk.h"
+#include "vk_budget.h"
 #include "vk_texture_pool.h"
 #include "vk_exec.h"
 #include "platform/platform.h"
@@ -679,11 +680,13 @@ static void sweep_budget(unsigned percent) {
     uint64_t used, budget;
     int exact;
     if (!vk_mem_vram(&used, &budget, &exact) || !budget) return;
+    VkCtx *c = vk_ctx();
+    if (!c) return;
+    uint64_t measured = budget;
+    budget = vk_policy_budget(c, measured);
     uint64_t limit = budget / 100 * percent + budget % 100 * percent / 100;
     if (used <= limit) return;
 
-    VkCtx *c = vk_ctx();
-    if (!c) return;
     unsigned dropped = 0, preferred = 0;
     uint64_t retired = 0;
     // No sorting or allocation under pressure. Both passes share one limit.
@@ -709,7 +712,7 @@ static void sweep_budget(unsigned percent) {
     }
     if (dropped && (rt_trace & RT_TRACE_PERF))
         rt_log("perf: texture pressure: %.1f/%.1f MiB (%s), retired %u images (%u covered, %.1f MiB deferred)",
-               used / 1048576.0, budget / 1048576.0, exact ? "driver" : "allocator", dropped, preferred, retired / 1048576.0);
+               used / 1048576.0, budget / 1048576.0, budget != measured ? "simulated" : exact ? "driver" : "allocator", dropped, preferred, retired / 1048576.0);
 }
 
 static uint64_t released_target(void) {

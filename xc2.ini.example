@@ -104,6 +104,13 @@
 # textures every eight submissions. Try 90 on memory-constrained GPUs. Zero disables this check.
 # Drivers without budget reporting use allocator block sizes against local heap capacity.
 # tex_vram_pressure = 0
+# Diagnostic only. Simulate a smaller local GPU budget for mirror placement, texture pressure
+# and headroom reservations. Does not allocate ballast or cap actual system RAM or VRAM use.
+# A positive MiB value overrides the older vram_limit ballast test. The real budget still
+# appears in the overlay. Set a duration to restore normal decisions after N presented frames.
+# Restart to apply. Zero MiB disables the simulation. Zero frames keeps it active throughout.
+# vram_limit_mib = 0
+# vram_limit_frames = 0
 # Optional texture-only Vulkan pool. Restart to apply. 0 keeps the shared allocator.
 # 1..1024 MiB per block. Try 64 to separate small textures from long-lived buffers.
 # Images at least a quarter block in size get their own allocations. Very small

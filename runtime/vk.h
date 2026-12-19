@@ -52,6 +52,8 @@ typedef struct VkCtx {
     int has_host_import;                    // VK_EXT_external_memory_host enabled; 0: shadow storage (vk_memory.c)
     uint32_t min_imported_host_alignment;   // VK_EXT_external_memory_host
     int device_index;                       // index in vkEnumeratePhysicalDevices
+    uint64_t budget_cap;                    // Optional policy ceiling in bytes, set once at device creation
+    uint32_t budget_frames;                 // 0 keeps the ceiling for the entire run
     uint64_t vram_held;                     // XC2_VRAM_LIMIT: device-local bytes held unused (vk_device.c vram_limit)
 } VkCtx;
 enum { VK_FEEDBACK_OFF, VK_FEEDBACK_RESTART, VK_FEEDBACK_LAYOUT };

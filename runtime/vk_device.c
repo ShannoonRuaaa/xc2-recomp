@@ -10,6 +10,7 @@
 #include "block_mib.h"
 #include "host.h"
 #include "vk.h"
+#include "vk_budget.h"
 #include "vk_block.h"
 #include "vk_require.h"
 #include "vk_rtao_device.h"
@@ -502,7 +503,16 @@ static int create_device(void) {
                                           (g_vk.has_memory_budget ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT : 0),
                                  .pDeviceMemoryCallbacks = vk_headroom_callbacks()};
     if ((r = vmaCreateAllocator(&ai, &g_vk.vma)) != VK_SUCCESS) { rt_log("vk: vmaCreateAllocator failed (%d)", (int)r); return 0; }
-    vram_limit();
+    uint32_t mib, frames;
+    if (!vk_budget_number(cfg_get("XC2_VRAM_LIMIT_MIB"), &mib) ||
+        !vk_budget_number(cfg_get("XC2_VRAM_LIMIT_FRAMES"), &frames)) {
+        rt_log("vk: ignoring invalid diagnostic VRAM budget or duration");
+    } else if (mib) {
+        g_vk.budget_cap = (uint64_t)mib << 20;
+        g_vk.budget_frames = frames;
+        rt_log("vk: simulated allocation budget %u MiB, duration %u frames (0 means unlimited), no ballast", mib, frames);
+    }
+    if (!g_vk.budget_cap) vram_limit();
     g_vk.texture_block = (VkDeviceSize)block_mib(cfg_get("XC2_TEX_BLOCK_MIB")) << 20;
 
     VkSemaphoreTypeCreateInfo st = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,

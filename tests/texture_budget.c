@@ -8,6 +8,7 @@ static uint64_t usage, capacity;
 static unsigned queries, invalidated, retired, allocation_queries;
 static int mib, compact, low;
 unsigned rt_trace;
+GfxStats gfx_counters;
 static uint64_t clock_ns;
 uint64_t plat_now_ns(void) { assert(rt_trace & RT_TRACE_PERF); return clock_ns; }
 
@@ -121,10 +122,21 @@ int main(void) {
     assert(!covered_since_release(target));
     writer.released = 0;
     assert(covered_since_release(target));
+    // A smaller simulated budget causes the same two evictions as real pressure.
+    // Keep the measured usage and capacity constant across the expiry boundary.
     usage += 4097;
+    capacity *= 2;
+    context.budget_cap = capacity / 2;
+    context.budget_frames = 60;
+    gfx_counters.frames = 59;
     rt_trace = RT_TRACE_PERF;
     sweep_budget(90);
     assert(retired == 2 && nreleased == 38);
+    gfx_counters.frames = 60;
+    sweep_budget(90);
+    assert(retired == 2 && nreleased == 38 && capacity == 20000000);
+    context.budget_cap = 0;
+    capacity /= 2;
     assert(evicted == 2 && replaced == 0);
     report_evictions();
     assert(!evicted);

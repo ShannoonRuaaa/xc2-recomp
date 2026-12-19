@@ -22,6 +22,7 @@
 #include "nvn_api.h"
 #include "nvn_pool_index.h"
 #include "vk.h"
+#include "vk_budget.h"
 #include "vk_image_require.h"
 #include "vk_staging_alloc.h"
 #include "platform/platform.h"
@@ -2008,7 +2009,11 @@ static void mirror_create(PoolRec *r) {
     uint64_t r0 = r->import_lo >> SNAP_SHIFT, r1 = (r->import_hi - 1) >> SNAP_SHIFT;
     if (r1 >= SNAP_REGIONS) return refuse(r, MR_UNTRACKED, "outside the write-watched address space");
     uint64_t used, budget;
-    int exact, host = vk_mem_vram(&used, &budget, &exact) && used + n + budget / 8 > budget;
+    int exact, host = 0;
+    if (vk_mem_vram(&used, &budget, &exact)) {
+        budget = vk_policy_budget(c, budget);
+        host = vk_mirror_over_budget(used, n, budget);
+    }
     uint32_t host_types = 0;
     if (host) {
         for (uint32_t t = 0; t < c->mem_props.memoryTypeCount; t++)
