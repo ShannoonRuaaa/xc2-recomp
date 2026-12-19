@@ -380,7 +380,7 @@ int probe_fsr(void);                                      // vk_fsr3.c: the upsc
 int probe_nvn(void), probe_nvn_tex(void);                  // nvn_probe.c, nvn_tex_probe.c
 int probe_window(void);                                    // gfx_window_probe.c
 int probe_shader(void);                                    // gfx_shader.c
-int probe_mirror(void);   // vk_exec_probe.c, no shader census needed
+int probe_mirror(int reserve_test);   // vk_exec_probe.c, no shader census needed
 int probe_vkmem(void), probe_vkexec(void), probe_astc(void);                 // tex_probe.c, vk_exec_probe.c, astc_probe.c
 int probe_movie(void);                                     // movie_probe.c: host VP9 movie::Decoder on one RomFS movie
 int probe_mods(void);                                      // mods_probe.c: the mods folder scan, order and switches

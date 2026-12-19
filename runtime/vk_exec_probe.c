@@ -1709,7 +1709,7 @@ static int test_xfb(const GfxBackend *b, uint8_t *guest, int *n_floats) {
 // Run on an integrated device with XC2_MEMORY=mirror and a one-frame, 1 MiB
 // simulated budget. The same import must survive the transition, including
 // writes made while it had no mirror. No shader census or game files needed.
-static int test_retry(const GfxBackend *b, uint8_t *guest) {
+static int test_retry(const GfxBackend *b, uint8_t *guest, int reserve_test) {
     uint8_t *m = guest + 0xC00000;
     pool_t pool = {.magic = NVN_POOL_MAGIC, .flags = 0x22, .mem = m, .size = 0x100000, .game_mem = m};
     CHECK(b->pool_init(&pool), "retry pool init");
@@ -1735,11 +1735,15 @@ static int test_retry(const GfxBackend *b, uint8_t *guest) {
     b->pool_fini(&pool);
     printf("probe-mirror: same pool before=%d after=%d, 4096 bytes verified\n", before, after);
     CHECK(!before, "no initial refusal, use an integrated device and XC2_VRAM_LIMIT_MIB=1");
+    if (reserve_test) {
+        CHECK(!after, "expected the pool to stay imported under RAM pressure");
+        return 0;
+    }
     CHECK(after == cfg_bool("XC2_MEM_MIRROR_RETRY"), "unexpected mirror state after pressure ended");
     return 0;
 }
 
-int probe_mirror(void) {
+int probe_mirror(int reserve_test) {
     main_tid = plat_thread_id();
     const GfxBackend *b = &gfx_vulkan_backend;
     uint64_t heap = 0, first = 0, last = 0;
@@ -1751,20 +1755,27 @@ int probe_mirror(void) {
         printf("probe-mirror: XC2_MEMORY=mirror required\n");
         bad = 1;
     }
-    if (!bad && vk_ctx()->budget_cap) {
+    if (!bad && reserve_test) {
+        // Force refusal with a threshold above available RAM, without consuming any extra RAM.
+        if (vk_ctx()->budget_cap || vk_ctx()->ram_reserve <= plat_available_ram()) {
+            printf("probe-reserve: disable VRAM simulation and set XC2_MEM_RESERVE_MIB above available RAM\n");
+            bad = 1;
+        } else bad = test_retry(b, guest, 1);
+    } else if (!bad && vk_ctx()->budget_cap) {
         if (vk_ctx()->budget_frames != 1) {
             printf("probe-mirror: set XC2_VRAM_LIMIT_FRAMES=1 for recovery\n");
             bad = 1;
-        } else bad = test_retry(b, guest);
+        } else bad = test_retry(b, guest, 0);
     }
-    if (!bad) bad = test_mirror(b, guest, &bytes);
+    if (!bad && !reserve_test) bad = test_mirror(b, guest, &bytes);
     b->finish();
     vk_pipeline_shutdown();
     vk_exec_draw_shutdown();
     vk_exec_xfer_shutdown();
     vk_backend_shutdown();
     bad |= vk_validation_errors_total() != 0;
-    printf("probe-mirror: %s (%d ordinary mirror bytes compared)\n", bad ? "FAILED" : "passed", bytes);
+    if (reserve_test) printf("probe-reserve: %s\n", bad ? "FAILED" : "passed");
+    else printf("probe-mirror: %s (%d ordinary mirror bytes compared)\n", bad ? "FAILED" : "passed", bytes);
     return bad;
 }
 

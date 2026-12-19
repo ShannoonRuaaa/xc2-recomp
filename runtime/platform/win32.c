@@ -1721,6 +1721,12 @@ void plat_gpu_load(PlatLoad *l, float *load_pct, float *vram_used_mb) {
     free(it);
 }
 
+uint64_t plat_available_ram(void) {
+    MEMORYSTATUSEX ms = {.dwLength = sizeof ms};
+    if (!GlobalMemoryStatusEx(&ms)) return UINT64_MAX;
+    return ms.ullAvailPhys < ms.ullAvailPageFile ? ms.ullAvailPhys : ms.ullAvailPageFile;
+}
+
 void plat_mem_info(float *used_mb, float *total_mb, float *proc_mb) {
     *used_mb = *total_mb = *proc_mb = -1;
     MEMORYSTATUSEX ms = {.dwLength = sizeof ms};

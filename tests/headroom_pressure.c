@@ -6,6 +6,9 @@
 uint32_t mem_trim_pending;
 GfxStats gfx_counters;
 static VmaBudget measured;
+static uint64_t available;
+static unsigned samples;
+uint64_t plat_available_ram(void) { ++samples; return available; }
 void vmaGetHeapBudgets(VmaAllocator a, VmaBudget *out) {
     (void)a;
     out[0] = measured;
@@ -27,6 +30,15 @@ static void test_budget(void) {
     measured.budget = 4096 * mib;
     measured.usage = 800 * mib;
     assert(room(&ctx, 0, 64 * mib));
+    assert(!samples);
+    ctx.ram_reserve = 512 * mib;
+    available = 576 * mib;
+    assert(room(&ctx, 0, 64 * mib));
+    --available;
+    assert(!room(&ctx, 0, 64 * mib));
+    available = UINT64_MAX;
+    assert(room(&ctx, 0, 64 * mib));
+    ctx.ram_reserve = 0;
     ctx.budget_cap = 1024 * mib;
     assert(!vk_policy_budget(&ctx, 0));
     assert(vk_policy_budget(&ctx, 512 * mib) == 512 * mib);

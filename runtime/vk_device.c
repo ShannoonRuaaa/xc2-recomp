@@ -504,6 +504,12 @@ static int create_device(void) {
                                  .pDeviceMemoryCallbacks = vk_headroom_callbacks()};
     if ((r = vmaCreateAllocator(&ai, &g_vk.vma)) != VK_SUCCESS) { rt_log("vk: vmaCreateAllocator failed (%d)", (int)r); return 0; }
     uint32_t mib, frames;
+    if (!vk_budget_number(cfg_get("XC2_MEM_RESERVE_MIB"), &mib)) {
+        rt_log("vk: ignoring invalid RAM reserve");
+    } else if (mib && g_vk.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
+        g_vk.ram_reserve = (uint64_t)mib << 20;
+        rt_log("vk: keeping %u MiB of RAM free when deciding on mirrors and spare blocks", mib);
+    }
     if (!vk_budget_number(cfg_get("XC2_VRAM_LIMIT_MIB"), &mib) ||
         !vk_budget_number(cfg_get("XC2_VRAM_LIMIT_FRAMES"), &frames)) {
         rt_log("vk: ignoring invalid diagnostic VRAM budget or duration");

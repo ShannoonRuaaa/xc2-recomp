@@ -114,6 +114,10 @@
 # Experimental. Give pools refused a GPU mirror for lack of space another chance after
 # pressure subsides. At most one retry per presented frame. Off by default. Restart to apply.
 # mem_mirror_retry = 0
+# On shared-memory GPUs, leave this much available system RAM (MiB) when
+# considering new mirrors and spare blocks. Zero disables this advisory check.
+# Required allocations can still use RAM. Restart to apply.
+# mem_reserve_mib = 0
 # Optional texture-only Vulkan pool. Restart to apply. 0 keeps the shared allocator.
 # 1..1024 MiB per block. Try 64 to separate small textures from long-lived buffers.
 # Images at least a quarter block in size get their own allocations. Very small

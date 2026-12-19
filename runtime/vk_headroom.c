@@ -67,6 +67,7 @@ static VkDeviceSize block_size(const VkCtx *c, uint32_t type) {
 }
 
 static int room(const VkCtx *c, uint32_t type, VkDeviceSize block) {
+    if (c->ram_reserve && !vk_ram_fits(plat_available_ram(), c->ram_reserve, block)) return 0;
     VmaBudget b[VK_MAX_MEMORY_HEAPS];
     vmaGetHeapBudgets(c->vma, b);
     uint32_t heap = c->mem_props.memoryTypes[type].heapIndex;

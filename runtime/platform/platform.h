@@ -439,6 +439,8 @@ void plat_cpu_load(PlatLoad *l, float *total_pct, float *proc_pct, float *temp_c
 // dedicated memory in use in MB. Any GPU vendor.
 void plat_gpu_load(PlatLoad *l, float *load_pct, float *vram_used_mb);
 // Physical memory in MB: in use and installed on the machine, and this process's working set.
+// Bytes of readily available RAM, also bounded by commit room on Windows. Unknown = UINT64_MAX.
+uint64_t plat_available_ram(void);
 void plat_mem_info(float *used_mb, float *total_mb, float *proc_mb);
 // This process's memory in bytes: resident (the working set) and private (Windows: committed private bytes; Linux: the
 // resident anonymous pages). 0 when unknown.

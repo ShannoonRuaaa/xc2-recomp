@@ -1693,6 +1693,24 @@ enum { MR_BUDGET, MR_UNTRACKED, MR_OVERLAP, MR_ALLOC, MR_N };
 
 int vk_mirror_on;
 static int mirror_verify;
+// Replay owns this estimate. Debit successful mirrors between OS samples so a
+// burst of first uses cannot spend the same available RAM repeatedly.
+static uint64_t ram_remaining, ram_refresh;
+static int mirror_ram_fits(uint64_t reserve, uint64_t bytes) {
+    if (!reserve) return 1;
+    uint64_t now = plat_now_ms();
+    if (now >= ram_refresh) {
+        ram_remaining = plat_available_ram();
+        ram_refresh = now + 250;
+    }
+    return vk_ram_fits(ram_remaining, reserve, bytes);
+}
+
+static void mirror_ram_charge(uint64_t reserve, uint64_t bytes) {
+    if (reserve && ram_remaining != UINT64_MAX)
+        ram_remaining = bytes < ram_remaining ? ram_remaining - bytes : 0;
+}
+
 static int mirror_retry, retry_cursor;
 static unsigned retry_count;
 static uint64_t retry_next, recording_fence;
@@ -1874,6 +1892,7 @@ static void mirror_mode(int discrete, int host_import, uint32_t vendor, int gpu_
     }
     vk_mirror_on = mode > 0;
     mirror_verify = mode == 2;
+    ram_refresh = 0;
     mirror_retry = vk_mirror_on && cfg_bool("XC2_MEM_MIRROR_RETRY");
     const char *g = cfg_get("XC2_MIRROR_GAP");
     mirror_gap = g && *g ? atoi(g) : 2;
@@ -2048,6 +2067,8 @@ static void mirror_create(PoolRec *r) {
         budget = vk_policy_budget(c, budget);
         host = vk_mirror_over_budget(used, n, budget);
     }
+    if (!mirror_ram_fits(c->ram_reserve, n))
+        return refuse(r, MR_BUDGET, "its mirror would cross the system RAM reserve", 1);
     uint32_t host_types = 0;
     if (host) {
         for (uint32_t t = 0; t < c->mem_props.memoryTypeCount; t++)
@@ -2079,6 +2100,7 @@ static void mirror_create(PoolRec *r) {
                  n / 1048576.0, (int)res);
         return refuse(r, MR_ALLOC, why, res == VK_ERROR_OUT_OF_DEVICE_MEMORY || res == VK_ERROR_OUT_OF_HOST_MEMORY);
     }
+    mirror_ram_charge(c->ram_reserve, n);
     r->mhost = (uint8_t)host;
     if (mirror_lazy) {   // before the pool goes on the mirrored list: the capture reads gsub from then on
         r->ngran = (n + (1ull << GRAN_SHIFT) - 1) >> GRAN_SHIFT;

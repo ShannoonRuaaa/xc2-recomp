@@ -1,6 +1,13 @@
 #pragma once
 #include "nvn_api.h"
 #include "vk.h"
+#include "platform/platform.h"
+
+// Advisory only. Avoid underflow under pressure and retain normal Vulkan policy
+// if the OS has no reading. Never deny a required game allocation.
+static inline int vk_ram_fits(uint64_t available, uint64_t reserve, uint64_t bytes) {
+    return !reserve || available == UINT64_MAX || (available >= reserve && bytes <= available - reserve);
+}
 
 // A diagnostic ceiling on allocation decisions only. Never inflate the measured budget,
 // manufacture a missing measurement, or change the telemetry shown to the player.

@@ -1779,6 +1779,22 @@ void plat_gpu_load(PlatLoad *l, float *load_pct, float *vram_used_mb) {
     if (read_u64_file(path, &v)) *vram_used_mb = (float)(v >> 20);
 }
 
+uint64_t plat_available_ram(void) {
+    FILE *f = fopen("/proc/meminfo", "r");
+    if (!f) return UINT64_MAX;
+    char line[128];
+    unsigned long long kb;
+    uint64_t bytes = UINT64_MAX;
+    while (fgets(line, sizeof line, f)) {
+        if (sscanf(line, "MemAvailable: %llu kB", &kb) == 1) {
+            if (kb <= UINT64_MAX / 1024) bytes = kb * 1024;
+            break;
+        }
+    }
+    fclose(f);
+    return bytes;
+}
+
 void plat_mem_info(float *used_mb, float *total_mb, float *proc_mb) {
     *used_mb = *total_mb = *proc_mb = -1;
     FILE *f = fopen("/proc/meminfo", "r");
