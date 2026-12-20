@@ -2,7 +2,7 @@
 // consumer (the recorder) share a ring of 64-bit words. A packet is a header word (op, length in words) and the
 // call's arguments; its pointers point into the packet itself, so the recorder passes the payload to the driver as
 // it is. A packet never wraps: one that does not fit before the end is preceded by a pad. The producer publishes head
-// after each packet; the recorder makes the calls and advances tail, which the producer waits on when the ring is
+// after each packet by default; the recorder makes the calls and advances tail, which the producer waits on when the ring is
 // full and in rec_drain. While a part is recorded the recorder spins on head; idle, it sleeps on an event.
 // Design: Savage Wind Recomp #189 and LAS Recomp runtime/nvn/vulkan/record.c (https://github.com/peiikai/LASRecomp
 // @ a4b53a3, MIT, Copyright (c) 2026 Peiikai); the code is ours.
@@ -24,7 +24,11 @@ static struct {
     _Alignas(64) volatile uint64_t tail;      // words consumed by the recorder; the producer reads it when it seems full
     _Alignas(64) volatile int32_t sleeping;   // the recorder waits for wake_ev; written only around a sleep
     _Alignas(64) uint64_t put_h;              // producer only: words written (published up to head)
+    uint64_t published;                      // producer only: last cursor sent to the consumer
+    uint32_t batch;                          // publication threshold in words for this part
 } Q;
+static uint32_t batch_words;
+static int batch_ab;
 static PlatEvent wake_ev;              // auto-reset
 static VkCommandBuffer rec_cb;         // the part being recorded (set while the recorder is idle)
 static int rec_live;                   // producer: rec_begin started the recorder for rec_cb
@@ -108,11 +112,28 @@ static void wake(void) {
     if (__atomic_load_n(&Q.sleeping, __ATOMIC_RELAXED)) plat_event_set(&wake_ev);
 }
 
+// A submit has no following drain. A full ring and a drain both need
+// immediate consumer progress even if the latest batch is short.
+static void publish_pending(void) {
+    Q.published = Q.put_h;
+    __atomic_store_n(&Q.head, Q.published, __ATOMIC_RELEASE);
+    wake();
+}
+
+static uint32_t parse_batch(const char *value) {
+    uint32_t words = 0;
+    for (; value && *value; ++value) {
+        unsigned digit = (unsigned)(*value - '0');
+        if (digit > 9 || words > (RING_WORDS - digit) / 10) return 0;
+        words = words * 10 + digit;
+    }
+    return words;
+}
+
 static void wait_space(uint64_t need) {
     if (Q.put_h + need - __atomic_load_n(&Q.tail, __ATOMIC_ACQUIRE) <= RING_WORDS) return;
     RS_.full_waits++;
-    __atomic_store_n(&Q.head, Q.put_h, __ATOMIC_RELEASE);
-    wake();
+    publish_pending();
     while (Q.put_h + need - __atomic_load_n(&Q.tail, __ATOMIC_ACQUIRE) > RING_WORDS) _mm_pause();
 }
 
@@ -134,6 +155,11 @@ static void *put(uint32_t op, size_t bytes) {
 }
 
 static void pub(void) {
+    if (Q.batch) {
+        if (Q.put_h - Q.published >= Q.batch) publish_pending();
+        return;
+    }
+    // Keep the per-packet default free of the full fence used for a batch.
     __atomic_store_n(&Q.head, Q.put_h, __ATOMIC_RELEASE);
     if (__atomic_load_n(&Q.sleeping, __ATOMIC_RELAXED)) plat_event_set(&wake_ev);
 }
@@ -141,8 +167,7 @@ static void pub(void) {
 void rec_drain(void) {
     if (!rec_thread || __atomic_load_n(&Q.tail, __ATOMIC_ACQUIRE) == Q.put_h) return;
     uint64_t t0 = now_ns();
-    __atomic_store_n(&Q.head, Q.put_h, __ATOMIC_RELEASE);
-    wake();
+    publish_pending();
     for (int i = 0; __atomic_load_n(&Q.tail, __ATOMIC_ACQUIRE) != Q.put_h; i++)
         if (i < 20000) _mm_pause();
         else plat_yield();
@@ -163,6 +188,11 @@ void rec_begin(VkCommandBuffer cb) {
             rt_log("vk_rec: no recorder thread on AMD GPUs (XC2_VK_RECORDER=1 turns it on)");
         if (mode) {
             spin_knobs();
+            const char *batch = cfg_get("XC2_REC_PUB");
+            batch_ab = batch && !strcmp(batch, "ab");
+            batch_words = parse_batch(batch);
+            if (batch_ab) rt_log("vk_rec: publish every 64 words in A and 8192 in B");
+            else if (batch_words) rt_log("vk_rec: publish every %u words (XC2_REC_PUB)", batch_words);
             plat_event_init(&wake_ev, 0, 0);
             rec_prio = plat_thread_priority_get();
             rec_thread = plat_thread_new(rec_main, NULL, "vk recorder");
@@ -178,6 +208,7 @@ void rec_begin(VkCommandBuffer cb) {
     RS_.parts++;
     if (!RT_KNOB_ON(mode)) return;
     RS_.parts_on++;
+    Q.batch = batch_ab ? (rt_ab() ? 8192 : 64) : batch_words;
     rec_cb = cb;   // rec_end drained the previous commands. A pending submit never reads rec_cb.
     rec_live = 1;
     __atomic_store_n(&part_open, 1, __ATOMIC_RELAXED);
@@ -300,8 +331,7 @@ void rec_submit(VkQueue queue, VkCommandBuffer pro, VkCommandBuffer cb, VkSemaph
         *packet = a;
         reserved = 1;
         _mm_sfence();   // include write-combined mapped writes before handing submission to another core
-        __atomic_store_n(&Q.head, Q.put_h, __ATOMIC_RELEASE);
-        wake();
+        publish_pending();
     } else submit_locked(&a);
     vk_queue_unlock();
 }
