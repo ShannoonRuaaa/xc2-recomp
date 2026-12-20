@@ -1,19 +1,24 @@
 """Condense the XC2_TRACE=perf and XC2_TRACE=sched lines of a game log over a frame window.
 
     python tools/perf_summary.py build/v121/logs/fight.log 1560 2600
+    python tools/perf_summary.py camera.log 1020 2580 --split-ab
+
+--split-ab compares only complete 60-interval windows wholly inside (low, high]
+whose presents all reported the same XC2_AB side. Mixed windows stay in the overall
+summary, not in either side. A window maximum or average cannot give a 1% low.
 
 `mem: dirty` lines (vk_memory.c dirty census) are summarised per pool class (CPU_CACHED, CPU_UNCACHED, other): what
 a device-local mirror of buffer-bound pools would upload per frame and per submit, FlushMappedRange use, mirror size.
 """
+import argparse
 import re
-import sys
 
 PERF = re.compile(r'perf: frame (\d+): interval avg ([\d.]+) ms max ([\d.]+) ms \(([\d.]+) fps\); render thread blocked: '
                   r'pacing (\d+)%.*?pipeline build (\d+)%.*?texture (\d+)%')
 GPU = re.compile(r'perf: frame (\d+): gpu avg (?:([\d.]+) ms|n/a).*?fence wait per frame: render thread ([\d.]+) ms, '
                  r'other threads ([\d.]+) ms; vram (?:([\d.]+) of ([\d.]+) MiB|n/a).*?ram working set ([\d.]+) MiB, '
                  r'private ([\d.]+) MiB; bound: (\w+)')
-COUNTS = re.compile(r'; ab \d+/(\d+);')
+COUNTS = re.compile(r'; ab (\d+)/(\d+);')
 SCHED = re.compile(r'sched: frame (\d+): (.*)')
 THREAD = re.compile(r'sched: (render )?(0x[0-9a-f]+) (p\d+ m\d+) run (\d+)% core (\d+)% host (\d+)% sleep (\d+)% '
                     r'sync (\d+)% cv (\d+)% lock (\d+)% addr (\d+)% cpu (\d+)% blocks (\d+) preempted (\d+)')
@@ -64,16 +69,23 @@ def dirty_summary(lines, frames):
 
 
 def main():
-    if len(sys.argv) < 2:
-        sys.exit(__doc__)
-    lo = int(sys.argv[2]) if len(sys.argv) > 2 else 1560
-    hi = int(sys.argv[3]) if len(sys.argv) > 3 else 10**9
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("log")
+    ap.add_argument("low", nargs="?", type=int, default=1560, help="exclusive first frame boundary")
+    ap.add_argument("high", nargs="?", type=int, default=10**9, help="inclusive last frame boundary")
+    ap.add_argument("--split-ab", action="store_true", help="summarize whole windows by A/B side")
+    args = ap.parse_args()
+    lo, hi = args.low, args.high
+    if lo >= hi:
+        ap.error("low must be less than high")
+    by_side = [[], []]
+    excluded = 0
     fr, fps, mx, gpu, vram, ram, bound = None, [], [], [], [], [], {}
     dirty, dframes, dlast = [], [], None
     last_interval = None
     frame_ms = 0.0
     frame_count = 0
-    for line in open(sys.argv[1], encoding='utf-8', errors='replace'):
+    for line in open(args.log, encoding='utf-8', errors='replace'):
         if line.startswith('run_game:'):
             print(line.rstrip())
         elif m := MEMCLASS.search(line):
@@ -91,7 +103,15 @@ def main():
                 # runtime/perf.c prints the number of timed intervals as the
                 # denominator of ab. Older logs only have the 60-frame cadence.
                 count = COUNTS.search(line)
-                n = int(count[1]) if count else 60
+                n = int(count[2]) if count else 60
+                if args.split_ab:
+                    # ab counts presents, n counts timed intervals. The initial partial
+                    # window can include an untimed present; only use full windows.
+                    b = int(count[1]) if count else -1
+                    if n == 60 and f - n >= lo and b in (0, n):
+                        by_side[int(b == n)].append((float(m[2]), float(m[3])))
+                    else:
+                        excluded += 1
                 last_interval = f, n
                 frame_count += n
                 frame_ms += n * float(m[2])
@@ -122,6 +142,17 @@ def main():
     if fps and frame_ms > 0:
         print(f'SUMMARY frames {lo}-{hi}: mean fps {1000 * frame_count / frame_ms:.1f}, min window fps {min(fps):.1f}, '
               f'max frame {max(mx):.1f} ms')
+    if args.split_ab:
+        print(f'SUMMARY A/B: excluded {excluded} mixed, partial, untagged or invalid windows')
+        for label, windows in zip("AB", by_side):
+            if not windows:
+                print(f'SUMMARY {label}: no qualifying windows')
+                continue
+            # Each retained window contains exactly 60 timed intervals.
+            ms = sum(mean for mean, _ in windows) / len(windows)
+            rate = f"{1000 / ms:.2f} fps" if ms > 0 else "n/a"
+            print(f'SUMMARY {label}: windows {len(windows)}, intervals {60 * len(windows)}, '
+                  f'mean {ms:.2f} ms ({rate}), max {max(mx for _, mx in windows):.2f} ms')
     if ram:
         # perf_gpu_line uses the same denominator. Some windows lack GPU timing.
         timed = sum(n for n, _ in gpu)

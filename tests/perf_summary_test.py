@@ -6,8 +6,8 @@ import tempfile
 import unittest
 
 
-def interval(frame, ms, count=None):
-    suffix = "" if count is None else f"; ab 0/{count}; world 1.0 s"
+def interval(frame, ms, count=None, b=0):
+    suffix = "" if count is None else f"; ab {b}/{count}; world 1.0 s"
     return (f"perf: frame {frame}: interval avg {ms} ms max {ms} ms ({1000/ms:.1f} fps); "
             f"render thread blocked: pacing 0% pipeline build 0% texture 0%{suffix}")
 
@@ -17,12 +17,15 @@ def gpu(frame, ms, vram):
             f"other threads 0 ms; vram {vram}; ram working set 10 MiB, private 12 MiB; bound: cpu")
 
 
-def summary(*lines, low=0):
+def summary(*lines, low=0, high=10**9, split=False):
     tool = Path(__file__).resolve().parents[1] / "tools" / "perf_summary.py"
     with tempfile.TemporaryDirectory() as tmp:
         log = Path(tmp) / "perf.log"
         log.write_text("\n".join(lines), encoding="utf-8")
-        return subprocess.check_output([sys.executable, str(tool), str(log), str(low)], text=True)
+        args = [sys.executable, str(tool), str(log), str(low), str(high)]
+        if split:
+            args.append("--split-ab")
+        return subprocess.check_output(args, text=True)
 
 
 class PerfSummaryTest(unittest.TestCase):
@@ -44,6 +47,22 @@ class PerfSummaryTest(unittest.TestCase):
                        interval(180, 40, 60), gpu(180, "12 ms", "n/a"), low=60)
         self.assertIn("mean fps 26.9", text)
         self.assertIn("gpu mean 12.00 ms, vram n/a", text)
+
+    def test_same_side_means_exclude_mixed_windows(self):
+        log = summary(interval(60, 20, 60), interval(120, 80, 60),
+                      interval(180, 100, 60, 1), interval(240, 40, 60, 60), split=True)
+        self.assertIn("excluded 1 ", log)
+        self.assertIn("A: windows 2, intervals 120, mean 50.00 ms (20.00 fps), max 80.00 ms", log)
+        self.assertIn("B: windows 1, intervals 60, mean 40.00 ms (25.00 fps)", log)
+
+    def test_ab_rejects_crossing_partial_invalid_and_legacy_windows(self):
+        log = summary(interval(60, 10, 60), interval(120, 20, 59, 59),
+                      interval(180, 30, 60, 61), interval(240, 40),
+                      interval(300, 50, 60, 60), interval(360, 90, 60),
+                      low=10, high=300, split=True)
+        self.assertIn("excluded 4 ", log)
+        self.assertIn("A: no qualifying windows", log)
+        self.assertIn("B: windows 1, intervals 60, mean 50.00 ms (20.00 fps)", log)
 
     def test_repeated_frame_numbers_across_runs(self):
         text = summary(interval(60, 60, 30), gpu(60, "40 ms", "n/a"),
