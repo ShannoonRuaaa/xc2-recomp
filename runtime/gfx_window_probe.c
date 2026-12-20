@@ -1,4 +1,4 @@
-// --probe-window: presents 300 frames of a cycling clear colour through vk_present_image, reads the swapchain image back
+// --probe-window: presents 300 frames of a cycling clear colour through direct and deferred flips, reads the image back
 // and compares every pixel, measures the vsync rate, flips the focus state and drives the cursor release with synthetic
 // window events (the window back end's wsys_probe_*, gfx_wsys.h) and resizes the window. Run with XC2_VK_VALIDATION=1
 // to count validation errors.
@@ -101,7 +101,14 @@ static uint8_t to_byte(float f) { return (uint8_t)(f * 255.0f + 0.5f); }
 static int present_and_check(Source *s, int first, int i, int *w_out, int *h_out) {
     float rgba[4] = {(float)((i * 7) & 255) / 255.0f, (float)((i * 13) & 255) / 255.0f, (float)((i * 29) & 255) / 255.0f, 1.0f};
     if (!source_clear(s, first, rgba)) return 1;
-    vk_present_image(s->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_FORMAT_R8G8B8A8_UNORM, SRC_W, SRC_H, NULL);
+    if (i & 1) {
+        // Exercise the present thread's split blit/flip path and its optional
+        // Immediate-mode fence wait, including after a swapchain resize.
+        vk_present_blit(s->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_FORMAT_R8G8B8A8_UNORM, SRC_W, SRC_H, NULL);
+        vk_present_flip();
+    } else {
+        vk_present_image(s->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_FORMAT_R8G8B8A8_UNORM, SRC_W, SRC_H, NULL);
+    }
     const uint8_t *px;
     int w, h;
     VkFormat fmt;

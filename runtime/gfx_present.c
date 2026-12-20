@@ -118,6 +118,8 @@ static int g_cap_w, g_cap_h, g_cap_valid;
 // The swapchain images whose blits are submitted and whose presents wait for vk_present_flip, oldest first: one, or the
 // generated picture's and the game's of one frame (vk_present_blit_pair).
 static int g_flip_n;
+static int g_present_ready;
+static unsigned g_ready_slot;   // last successful blit, used only for a single pending picture
 static uint32_t g_flip_idx[2];
 static int g_own;                // the swapchain was made for the built-in frame generation (own_wanted)
 // A pair's first pass, for its second: the picture generated, the overlay laid out and the fence slot
@@ -294,14 +296,19 @@ static VkPresentModeKHR pick_present_mode(VkPhysicalDevice pd) {
         if (complete || query != VK_INCOMPLETE) break;
     }
     if (!complete) rt_log("gfx: no complete present mode list (%d); using FIFO", (int)query);
+    return got;
+}
+
+// Selection is tentative until the swapchain is created. A failed rebuild
+// must not enable an Immediate-only wait for the previous FIFO swapchain.
+static void publish_present_mode(VkPresentModeKHR got) {
     const char *name = got == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : got == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate" : "fifo";
     __atomic_store_n(&g_present_got, name, __ATOMIC_RELEASE);
     static int logged = -1;   // the mode last logged: a change from the menu shows in the log
     if ((int)got != logged) {
         logged = (int)got;
-        rt_log("gfx: present mode %s (XC2_VK_PRESENT=%s)", name, e);
+        rt_log("gfx: present mode %s (XC2_VK_PRESENT=%s)", name, cfg_value("XC2_VK_PRESENT"));
     }
-    return got;
 }
 
 const char *gfx_window_present_mode(void) { return __atomic_load_n(&g_present_got, __ATOMIC_ACQUIRE); }
@@ -441,9 +448,11 @@ static int create_swapchain(void) {
     if (r != VK_SUCCESS) {
         rt_log("gfx: vkCreateSwapchainKHR failed (%d)", (int)r);
         g_sc = old;
+        if (!old) __atomic_store_n(&g_present_got, "", __ATOMIC_RELEASE);
         vk_queue_unlock();
         return 0;
     }
+    publish_present_mode(ci.presentMode);
     uint32_t old_n = g_sc_n;
     for (uint32_t i = 0; i < old_n; i++) {
         vkDestroySemaphore(c->device, g_render_done[i], NULL);
@@ -1059,6 +1068,7 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
     r = vkQueueSubmit2(c->gfx_queue, 1, &si, g_fence[slot]);
     vk_queue_unlock();
     if (r == VK_SUCCESS) {
+        g_ready_slot = slot;
         g_flip_idx[g_flip_n++] = idx;
         shown_gen = gen != VK_NULL_HANDLE;
         if (!defer) flip_locked();
@@ -1111,8 +1121,27 @@ void vk_present_wait_drawn(void) {
     plat_rmutex_unlock(&g_pl);
 }
 
+// The pacer has already reached the original deadline. In Immediate mode
+// optionally delay the host call until this blit is ready, without shifting
+// future deadlines. g_pl protects the slot from reuse or swapchain teardown.
+// Always keep the normal render-done semaphore, including on a timeout.
+static void wait_ready(void) {
+    if (!g_present_ready || g_flip_n != 1 || !g_started || !g_sc || g_own ||
+        strcmp(gfx_window_present_mode(), "immediate") || vk_fg_active()) return;
+    VkCtx *c = vk_ctx();
+    if (!c) return;
+    VkResult result = vkWaitForFences(c->device, 1, &g_fence[g_ready_slot], VK_TRUE, 1000000000ull);
+    if (result != VK_SUCCESS && result != VK_TIMEOUT) vk_device_fault_report(result);
+    static int logged;
+    if (!logged || result != VK_SUCCESS) {
+        rt_log("gfx: Immediate present waits for the blit fence (XC2_PRESENT_READY=1, result %d)", (int)result);
+        logged = 1;
+    }
+}
+
 void vk_present_flip(void) {
     plat_rmutex_lock(&g_pl);
+    wait_ready();
     flip_one();
     plat_rmutex_unlock(&g_pl);
 }
@@ -1156,6 +1185,7 @@ void gfx_window_release_vk(void) {
         if (g_sc && !fg_live) vkDestroySwapchainKHR(c->device, g_sc, NULL);
         if (g_surface) vkDestroySurfaceKHR(c->instance, g_surface, NULL);
         g_sc = VK_NULL_HANDLE; g_surface = VK_NULL_HANDLE; g_pool = VK_NULL_HANDLE; g_sc_n = 0;
+        __atomic_store_n(&g_present_got, "", __ATOMIC_RELEASE);
         g_started = 0;     // the window and its thread stay; the next gfx_window_start makes a new surface
     }
     plat_rmutex_unlock(&g_pl);
@@ -1184,6 +1214,7 @@ void gfx_window_start(void) {
             vkCreateSemaphore(c->device, &semi, NULL, &g_acquire[i]);
         }
         g_frame = 0;
+        g_present_ready = cfg_bool("XC2_PRESENT_READY");
         g_started = 1;
         plat_rmutex_lock(&g_pl);
         create_swapchain();

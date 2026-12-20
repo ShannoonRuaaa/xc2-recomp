@@ -37,6 +37,9 @@ class PresentModesTest(unittest.TestCase):
         run = subprocess.run([str(self.exe), scenario, request], capture_output=True, text=True, check=True, timeout=5)
         return json.loads(run.stdout)
 
+    def test_ready_wait_only_for_single_immediate_image(self):
+        subprocess.run([str(self.exe), 'ready'], check=True, timeout=5)
+
     def test_complete_list_and_single_retry(self):
         for scenario, fills in (('normal', 1), ('large', 1), ('changing', 2)):
             with self.subTest(scenario=scenario):

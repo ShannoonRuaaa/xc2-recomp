@@ -204,6 +204,10 @@
 # device_profile = auto
 # Presentation mode: mailbox (default when the driver offers it, vsync otherwise), fifo (vsync) or immediate.
 # vk_present = mailbox
+# Experimental, Immediate mode only. Wait for the GPU to finish the blit
+# before calling present. May add latency. Ignored with frame generation,
+# mailbox or FIFO. Off by default. Restart to apply.
+# present_ready = 0
 # Window client area in pixels (640x360 to 7680x4320), and borderless fullscreen. F11 switches fullscreen and saves it
 # here. Changes while the game runs take effect at once.
 # window_size = 1920x1080
