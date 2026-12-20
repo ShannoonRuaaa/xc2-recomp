@@ -181,6 +181,8 @@
 # Experimental. After the first bind in a command buffer, send only the range
 # of changed vertex buffers to Vulkan. Restart to apply.
 # vb_span = 0
+# Experimental. Resolve only vertex streams read by the shader. Restart to apply.
+# vb_used = 0
 # Experimental recorder handoff size in 64-bit words. 0 publishes each packet.
 # Try 64 or 8192, or ab to compare those sizes using XC2_AB. Larger batches can
 # reduce wakeups but delay recording. Maximum 2097152. Restart to apply.

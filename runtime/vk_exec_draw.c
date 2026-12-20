@@ -122,6 +122,8 @@ static struct {
     NVNbufferRange vin[16];              // the ranges they were resolved from, under vk_mem_gen vgen
     uint64_t vgen;
     uint64_t vserial;                    // vbuf_serial when vin was taken
+    uint32_t streams;                   // vertex streams read by st
+    uint32_t bound_streams;             // streams considered when vin was saved
     int vb_valid;
     uint8_t support[SUPPORT_BYTES];      // last support buffer and where it lives
     float sup_in[5];                     // width, height, point size, viewport x, viewport y
@@ -2572,6 +2574,25 @@ static int vertex_same(int b, VkBuffer buffer, VkDeviceSize offset, VkDeviceSize
     return B.vb[b] == buffer && B.vo[b] == offset && B.vsz[b] == size && (dyn || B.vstr[b] == stride);
 }
 
+// Match build_vertex_input. Unknown nonzero formats conservatively retain their stream.
+// Locations >= 16 always use the dedicated zero binding.
+static uint32_t vertex_streams(const VkPipeState *s) {
+    static int mode = -1;
+    if (mode < 0) {
+        mode = cfg_bool("XC2_VB_USED");
+        if (mode) rt_log("vk_exec: filter unused vertex streams (XC2_VB_USED)");
+    }
+    if (!mode || !s->vs) return 0xffffu;
+    uint32_t used = gfx_shader_inputs(s->vs, NULL) & 0xffffu;
+    uint32_t streams = 0;
+    for (; used; used &= used - 1) {
+        va_st va;
+        memcpy(&va, &s->vattr[__builtin_ctz(used)], sizeof va);
+        if (va.fmt && va.stream < 16) streams |= 1u << va.stream;
+    }
+    return streams;
+}
+
 static void bind_vertex_buffers(VkExec *ex) {
     VkBuffer vb[17];
     VkDeviceSize vo[17], vsz[17], vstr[17];
@@ -2585,7 +2606,7 @@ static void bind_vertex_buffers(VkExec *ex) {
     // No OP_BIND_VBUF since the bound set was made (vbuf_serial) and no pool change: every stream resolves as before,
     // so nothing is recorded unless a stride of the bind changed (strides are part of it without dynamic vertex input).
     // The walk below copies and compares about 1 KiB a draw.
-    if (same_gen && B.vserial == vbuf_serial) {
+    if (same_gen && B.bound_streams == B.streams && B.vserial == vbuf_serial) {
         int same = 1;
         for (int b = 0; b < 16 && !dyn && same; b++) same = B.vstr[b] == ex->pipe.vstream[b].stride;
         if (same) return;
@@ -2593,9 +2614,9 @@ static void bind_vertex_buffers(VkExec *ex) {
     B.vserial = vbuf_serial;
     for (int b = 0; b < 17; b++) {
         vb[b] = Z.zbuf, vo[b] = 0, vsz[b] = ZERO_BYTES, vstr[b] = b < 16 ? ex->pipe.vstream[b].stride : 0;
-        if (b == VK_PIPE_ZERO_BINDING) continue;
+        if (b == VK_PIPE_ZERO_BINDING || !(B.streams & (1u << b))) continue;
         const NVNbufferRange *r = &ex->vbuf[b];
-        if (same_gen && B.vin[b].address == r->address && B.vin[b].size == r->size) {
+        if (same_gen && (B.bound_streams & (1u << b)) && B.vin[b].address == r->address && B.vin[b].size == r->size) {
             vb[b] = B.vb[b], vo[b] = B.vo[b], vsz[b] = B.vsz[b], vcls[b] = B.vcls[b], vpool[b] = B.vpool[b];
             continue;
         }
@@ -2607,6 +2628,7 @@ static void bind_vertex_buffers(VkExec *ex) {
         if (vk_capture_on) vk_capture_note(r->address, n);   // XC2_CAPTURE: the vertex bytes this stream reads
     }
     memcpy(B.vcls, vcls, sizeof vcls), memcpy(B.vpool, vpool, sizeof vpool);
+    B.bound_streams = B.streams;
     memcpy(B.vin, ex->vbuf, sizeof B.vin);
     B.vgen = gen;
     if (B.vb_valid && !memcmp(B.vb, vb, sizeof vb) && !memcmp(B.vo, vo, sizeof vo) && !memcmp(B.vsz, vsz, sizeof vsz) &&
@@ -2787,6 +2809,7 @@ static int finish_draw(VkExec *ex, const VkPipeState *s, VkPipeline p, const VkP
     if (s != &B.st && (!B.st_valid || memcmp(&B.st, s, sizeof *s))) {
         vk_pipeline_set_dynamic2(ex->cb, s, B.st_valid ? &B.st : NULL);
         ex->recorded++;
+        B.streams = vertex_streams(s);
         B.st = *s, B.st_valid = 1;
     }
     record_fixed(ex);
