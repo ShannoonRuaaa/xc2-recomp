@@ -20,3 +20,7 @@ Use the following input script only with a matching disposable save. Check that 
 Start with warm-cache camera rotations, especially frames 1141–1260. Separate cold translation and pipeline stalls from steady-state GPU time. Alternate test order and check the same camera views. Investigate texture uploads, full-resolution passes and volume workload. Explicit mip zero showed a local pass improvement without a demonstrated FPS gain and is unsafe as a general replacement. Avoid changing visual quality or bypassing synchronization. No private test shaders included.
 
 Run the content guard and relevant fixtures including tests/split_first.c, tests/vertex_span.c and tests/frame_guard_timing.c. Record exact commits, hardware, scene, duration, frame pacing and any unavailable validation.
+
+## Follow-up validation
+
+See [the native 1080p validation notes](docs/native-1080p-validation.md) for the source-only checks, A/B log tool and outstanding hardware tests.
