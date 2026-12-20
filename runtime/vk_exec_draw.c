@@ -2559,6 +2559,19 @@ static void record_fixed(VkExec *ex) {
     ex->dirty = 0;
 }
 
+static int vertex_span(void) {
+    static int mode = -1;
+    if (mode < 0) {
+        mode = cfg_bool("XC2_VB_SPAN");
+        if (mode) rt_log("vk_exec: trim unchanged vertex bindings (XC2_VB_SPAN)");
+    }
+    return mode;
+}
+
+static int vertex_same(int b, VkBuffer buffer, VkDeviceSize offset, VkDeviceSize size, VkDeviceSize stride, int dyn) {
+    return B.vb[b] == buffer && B.vo[b] == offset && B.vsz[b] == size && (dyn || B.vstr[b] == stride);
+}
+
 static void bind_vertex_buffers(VkExec *ex) {
     VkBuffer vb[17];
     VkDeviceSize vo[17], vsz[17], vstr[17];
@@ -2599,12 +2612,19 @@ static void bind_vertex_buffers(VkExec *ex) {
     if (B.vb_valid && !memcmp(B.vb, vb, sizeof vb) && !memcmp(B.vo, vo, sizeof vo) && !memcmp(B.vsz, vsz, sizeof vsz) &&
         (dyn || !memcmp(B.vstr, vstr, sizeof vstr)))
         return;
-    vkCmdBindVertexBuffers2(ex->cb, 0, 17, vb, vo, vsz, dyn ? NULL : vstr);
+    // The first bind establishes all slots including the zero binding. Later
+    // binds can leave the unchanged prefix and suffix in the command buffer.
+    int first = 0, last = 16;
+    if (B.vb_valid && vertex_span()) {
+        while (first < last && vertex_same(first, vb[first], vo[first], vsz[first], vstr[first], dyn)) ++first;
+        while (last > first && vertex_same(last, vb[last], vo[last], vsz[last], vstr[last], dyn)) --last;
+    }
+    vkCmdBindVertexBuffers2(ex->cb, first, last - first + 1, vb + first, vo + first, vsz + first, dyn ? NULL : vstr + first);
     ex->recorded++;
-    for (int b = 0; b < 17; b++)
+    for (int b = first; b <= last; b++)
         if (vcls[b]) vk_mem_count(vcls[b], VK_MUSE_VB, vsz[b]);
     if (vk_mem_census_on)
-        for (int b = 0; b < 17; b++)
+        for (int b = first; b <= last; b++)
             if (vpool[b]) vk_mem_bound_note(vpool[b]);
     memcpy(B.vb, vb, sizeof vb), memcpy(B.vo, vo, sizeof vo), memcpy(B.vsz, vsz, sizeof vsz), memcpy(B.vstr, vstr, sizeof vstr);
     B.vb_valid = 1;
