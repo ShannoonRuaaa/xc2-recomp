@@ -168,6 +168,12 @@
 # least split_us microseconds long (0 to 20000).
 # split_draws = 64
 # split_us = 1000
+# Optional replay comparison. Set split_alt to 1 or ab to use the alternate
+# thresholds. With split_alt_first enabled only the first batch uses them.
+# split_alt = 0
+# split_alt_draws = 0
+# split_alt_us = 0
+# split_alt_first = 0
 
 # Vulkan.
 # Vulkan validation layer: checks every call and slows the game down a lot. Needs the layer installed (Vulkan SDK).

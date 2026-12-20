@@ -899,15 +899,16 @@ static void set_rt(VkExec *ex, const p_set_rt *r) {
 // (vkQueueSubmit2, a command buffer, the mirror prologue), and a fight frame of 2,000 draws made 15 parts on the 7900X;
 // a millisecond of recording is a fraction of a millisecond of GPU work, so the GPU still starts early.
 typedef struct { int draws; uint64_t ns; } SplitPolicy;
-static SplitPolicy split;
+static SplitPolicy split, following;
 static int split_draws, part_start;
 static uint64_t part_t0;
 static uint64_t n_parts, n_subs;
 
-// Pick once per submission. Even a long replay crossing an A/B boundary uses one pair of thresholds.
+// Pick once per submission. A replay crossing an A/B boundary keeps the same schedule.
 static void split_begin(void) {
     static int mode = -1;
     static SplitPolicy normal, alternate;
+    static int first_only;
     if (mode < 0) {
         int split_n = cfg_int("XC2_SPLIT_DRAWS");
         // With shadow-storage captures the replay has a thread of its own, and each part is a submit ioctl on its
@@ -921,6 +922,8 @@ static void split_begin(void) {
                us > 0 ? us : 0, split_n ? "" : " (off)");
         mode = rt_knob("SPLIT_ALT", "0");
         if (mode) {
+            first_only = cfg_bool("XC2_SPLIT_ALT_FIRST");
+            if (first_only) rt_log("vk: alternate thresholds apply to the first replay part only");
             int draws = cfg_int("XC2_SPLIT_ALT_DRAWS"), delay = cfg_int("XC2_SPLIT_ALT_US");
             alternate = (SplitPolicy){draws > 0 ? draws : 0, delay > 0 ? (uint64_t)delay * 1000 : 0};
             rt_log("vk: alternate replay split (%s): %d draws, minimum %d us%s", mode == 2 ? "ab" : "always",
@@ -928,6 +931,7 @@ static void split_begin(void) {
         }
     }
     split = RT_KNOB_ON(mode) ? alternate : normal;
+    following = first_only ? normal : split;
 }
 
 static void maybe_split(VkExec *ex) {
@@ -936,6 +940,7 @@ static void maybe_split(VkExec *ex) {
     split_draws = 0;
     if (ex->recorded == part_start) return;
     ex->cb = vk_sync_split();
+    split = following;   // only consume the first part after a real submit
     part_start = ex->recorded;
     part_t0 = kern_now_ns();
     ex->dirty = VK_EXEC_DIRTY_ALL;
