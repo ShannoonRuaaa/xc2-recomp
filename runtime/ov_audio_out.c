@@ -8,6 +8,7 @@
 // own SetAudioOutBufferInfo; AudioOutParameter {int32 sample rate, uint16 channel count, uint16 0xCAFE}, 0 meaning the
 // default. The AudioOut object itself is only a key here.
 #include <SDL3/SDL.h>
+#include <math.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -25,7 +26,7 @@ typedef struct { uint64_t buf, end; } Queued;   // end: total bytes appended onc
 typedef struct {
     uint64_t guest, event;   // event: the SystemEvent of the overloads that take one, signalled on release; 0 if none
     uint32_t channels, state;
-    float volume;
+    float volume, applied_gain;
     SDL_AudioStream *stream;
     uint64_t appended, consumed_at_stop, start_ns;   // byte counts; start_ns: the device-less clock
     Queued q[QUEUE_MAX];
@@ -85,7 +86,7 @@ static uint32_t open_out(Cpu *c, uint64_t guest, uint64_t event, const uint8_t *
     if (!o) o = find(0);
     if (!o) rt_fatal("audout: more than %d AudioOuts open", OUT_MAX);
     if (sdl_ready < 0) sdl_ready = SDL_InitSubSystem(SDL_INIT_AUDIO) ? 1 : 0;
-    *o = (Out){.guest = guest, .event = event, .channels = channels, .state = STATE_STOPPED, .volume = 1.0f};
+    *o = (Out){.guest = guest, .event = event, .channels = channels, .state = STATE_STOPPED, .volume = 1.0f, .applied_gain = 1.0f};
     if (sdl_ready) {
         SDL_AudioSpec spec = {SDL_AUDIO_S16LE, channels, RATE};
         o->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
@@ -147,6 +148,15 @@ static void ov_stop(Cpu *c) {
     plat_mutex_unlock(&lock);
 }
 
+// Keep the guest volume independent of host settings. Restore unity too:
+// SDL retains the previous gain on the stream until it is explicitly changed.
+static void update_gain(Out *o) {
+    if (!o->stream) return;
+    float gain = o->volume * audio_output_gain();
+    if (!isfinite(gain) || gain < 0) gain = 0;
+    if (gain != o->applied_gain && SDL_SetAudioStreamGain(o->stream, gain)) o->applied_gain = gain;
+}
+
 // bool AppendAudioOutBuffer(AudioOut *, AudioOutBuffer *)
 static void ov_append(Cpu *c) {
     uint64_t buf = arg_x(c, 1);
@@ -159,7 +169,7 @@ static void ov_append(Cpu *c) {
     if (ok) {
         size -= size % frame_bytes(o);
         if (o->stream && size) {
-            if (o->volume != 1.0f) SDL_SetAudioStreamGain(o->stream, o->volume);
+            update_gain(o);
             SDL_PutAudioStreamData(o->stream, data, (int)size);
         }
         o->appended += size;
@@ -239,7 +249,9 @@ static void ov_get_volume(Cpu *c) {
 }
 static void ov_set_volume(Cpu *c) {
     plat_mutex_lock(&lock);
-    need(c, "SetAudioOutVolume")->volume = arg_s(c, 0);
+    Out *o = need(c, "SetAudioOutVolume");
+    o->volume = arg_s(c, 0);
+    update_gain(o);
     plat_mutex_unlock(&lock);
 }
 
