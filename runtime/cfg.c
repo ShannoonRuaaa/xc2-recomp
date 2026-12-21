@@ -181,7 +181,7 @@ static const CfgMeta metas[] = {
     // render fixes. FEEDBACK_SNAP has no fixed default: unset it is 0 on NVIDIA GPUs and 1 elsewhere (vk_exec_draw.c
     // snap_setting), so its consumer reads cfg_get, not cfg_int.
     {"LOD_GUARD", "1", "0|1", RESTART}, {"FEEDBACK_SNAP", "", "0|1|2", RESTART}, {"SUBMIT_WAIT", "0", "0|1", RESTART}, {"FRAME_GUARD", "auto", "auto|0|1", RESTART}, {"FIX_C0", "1", "0|1", RESTART}, {"FIX_ZERO", "1", "0|1", RESTART},
-    {"BIND_SKIP", "1", "0|1", RESTART}, {"SHADER_MEMO", "1", "0|1", RESTART}, {"PIPE_KEYGEN", "0", "0|1|check|ab", RESTART}, {"PIPE_MEMO", "1", "0|1", RESTART}, {"PIPE_VI", "0", "0|1|check|ab", RESTART}, {"TEX_MEMO", "1", "0|1", RESTART},
+    {"BIND_SKIP", "1", "0|1", RESTART}, {"SHADER_MEMO", "1", "0|1", RESTART}, {"PIPE_KEYGEN", "0", "0|1|check|ab", RESTART}, {"PIPE_MEMO", "1", "0|1", RESTART}, {"PIPE_VI", "0", "0|1|check|ab", RESTART}, {"TEX_MEMO", "1", "0|1|check|lazy", RESTART},
     {"DESC_TEMPLATE", "1", "0|1", RESTART},
     {"OQ_GPU", "1", "0|1", RESTART},   // samples-passed reports also written by the GPU in command order (vk_exec_xfer.c)
     {"STOP_FRAME", "0", "0..1000000000", RESTART},   // diagnostic: a run ends at this frame

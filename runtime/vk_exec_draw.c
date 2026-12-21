@@ -1481,12 +1481,13 @@ static uint32_t attached_as(const VkExec *ex, const SubRange *r) {
     return m;
 }
 
-// XC2_TEX_MEMO (tex_info, feedback_scan): 0 off, 1 on, 2 (=check) computes every hit again and stops on a difference.
+// XC2_TEX_MEMO: lazy defers locking for scalar descriptor hits. Check recomputes hits under the lock.
+enum { TD_CHECK = 2, TD_LAZY = 3 };
 static int td_mode(void) {
     static int on = -1;
     if (on < 0) {
         const char *e = cfg_value("XC2_TEX_MEMO");
-        on = !strcmp(e, "check") ? 2 : strcmp(e, "0") != 0;
+        on = !strcmp(e, "check") ? TD_CHECK : !strcmp(e, "lazy") ? TD_LAZY : strcmp(e, "0") != 0;
     }
     return on;
 }
@@ -1931,7 +1932,7 @@ static void tex_info_full(VkExec *ex, const GfxShaderRes *r, uint64_t h, int sto
 // for its storage check; a re-upload writes the same image, so the descriptor stays. Draws bind the same textures
 // thousands of times a frame (15,000 lookups a frame in the monsters fight); a hit skips the slot lookup, the view key
 // with its hash probe and the sampler lookup. Storage images, which note their binding per submission, are
-// not kept. Direct-mapped; texture lock held. XC2_TEX_MEMO=0 turns it off; =check computes every hit again and stops
+// not kept. Direct-mapped, owned by replay. XC2_TEX_MEMO=0 turns it off; =check computes every hit again and stops
 // on a difference.
 #define TD_N 8192
 static struct {
@@ -1943,22 +1944,45 @@ static struct {
     VkDescriptorImageInfo out;
 } TD[TD_N];
 
+static typeof(TD[0]) *td_entry(uint64_t h) {
+    return &TD[h * 0x9E3779B97F4A7C15ull >> 51];
+}
+
+static int td_matches(const typeof(TD[0]) *m, const GfxShaderRes *r, uint64_t h, uint32_t sg) {
+    return m->valid && m->h == h && m->type == r->type && m->separate == r->separate && m->sgen == sg;
+}
+
+static void td_copy(const VkExec *ex, const typeof(TD[0]) *m, VkDescriptorImageInfo *out) {
+    *out = m->out;
+    out->imageLayout = m->image && ex->nfbl && in_fbl(ex, m->image) ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT
+                                                                    : VK_IMAGE_LAYOUT_GENERAL;
+}
+
+// A scalar hit in the same submission only copies replay-owned handles. The submission lock serializes
+// texture release. A generation change, even on another slot, takes the locked token/lookup path. Arrays
+// keep a single lock across all their elements. No pointer into a mutable slot escapes the texture lock.
+static int td_fast(VkExec *ex, const GfxShaderRes *r, uint64_t h, VkDescriptorImageInfo *out) {
+    if (!h || ex->nsnap) return 0;
+    const typeof(TD[0]) *m = td_entry(h);
+    if (!td_matches(m, r, h, vk_sampler_gen()) || m->epoch != vk_texture_epoch() ||
+        m->gen != vk_texture_slots_gen()) return 0;
+    td_copy(ex, m, out);
+    return 1;
+}
+
 static void tex_info(VkExec *ex, const GfxShaderRes *r, uint64_t h, int storage, int separate, VkDescriptorImageInfo *out) {
     int td_on = td_mode();
     VkImage image;
     if (!h || storage || !td_on || ex->nsnap) return tex_info_full(ex, r, h, storage, separate, out, &image);
     uint32_t gen = vk_texture_slots_gen(), ep = vk_texture_epoch(), sg = vk_sampler_gen();   // before any lookup
-    typeof(TD[0]) *m = &TD[(h * 0x9E3779B97F4A7C15ull ^ (uint64_t)r->type << 7 ^ (uint64_t)separate) >> 51];
-    if (m->valid && m->h == h && m->type == r->type && m->separate == separate && m->sgen == sg &&
-        slot_still(&m->gen, m->tok, h, gen)) {
+    typeof(TD[0]) *m = td_entry(h);
+    if (td_matches(m, r, h, sg) && slot_still(&m->gen, m->tok, h, gen)) {
         if (m->epoch != ep) {   // the slot's first binding in this submission: only its storage check is due
             vk_texture_by_id_locked((int)(h & 0xfffff), NULL, NULL);
             m->epoch = ep;
         }
-        *out = m->out;
-        out->imageLayout = m->image && ex->nfbl && in_fbl(ex, m->image) ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT
-                                                                          : VK_IMAGE_LAYOUT_GENERAL;
-        if (td_on == 2) {
+        td_copy(ex, m, out);
+        if (td_on == TD_CHECK) {
             VkDescriptorImageInfo full;
             tex_info_full(ex, r, h, storage, separate, &full, &image);
             if (full.sampler != out->sampler || full.imageView != out->imageView || full.imageLayout != out->imageLayout)
@@ -2391,16 +2415,20 @@ static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
                 }
             } else {
                 kind = 1;
-                vk_texture_lock();   // tex_info looks up with the texture lock held
+                int locked = img || cnt != 1 || td_mode() != TD_LAZY;
+                if (locked) vk_texture_lock();
                 for (uint32_t k = 0; k < cnt; k++) {
                     int slot = r->slot + (int)k;
                     uint64_t h = 0;
                     if (img) h = slot >= 0 && slot < 32 ? ex->img[st][slot] : 0;
                     else h = slot >= 0 && slot < 128 ? ex->tex[st][slot] : 0;
-                    tex_info(ex, r, h, img, r->separate, &o[k].image);
+                    if (locked || !td_fast(ex, r, h, &o[k].image)) {
+                        if (!locked) vk_texture_lock(), locked = 1;
+                        tex_info(ex, r, h, img, r->separate, &o[k].image);
+                    }
                     o[k].w[2] = (uint32_t)o[k].image.imageLayout;   // zero the tail padding
                 }
-                vk_texture_unlock();
+                if (locked) vk_texture_unlock();
             }
         } else {
             rt_fatal("vk: binding %u has an unknown kind %d", (unsigned)b->binding, (int)b->kind);

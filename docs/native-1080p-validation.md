@@ -211,3 +211,39 @@ instrumentation cost and are not evidence of a renderer speedup.
 Windows and Linux checks used the mock Vulkan fixture in tests/pass_time.c
 with Clang trapping undefined behavior and `python tests/pass_time_test.py`.
 Only Windows was tested on a physical GPU for this experiment.
+
+## Experimental scalar texture binding path
+
+Set `XC2_TEX_MEMO=lazy` at startup to test the adaptation of TotK
+27f82be5's deferred texture lock in tex_info_lookup. Default 1 retains
+XC2's locked descriptor lookup. The opt-in path copies a descriptor from
+the replay cache only after checking the handle, type, separate flag,
+submission epoch and both slot and sampler generations. The layout is
+recomputed for feedback. Even a change to an unrelated slot falls back
+to the locked path. Storage images, arrays and snapshots stay locked.
+This covers only the repeat-hit case of TotK's broader texture changes.
+The existing check mode verifies the locked cache.
+
+Reproduce on Linux with Vulkan and VMA headers in the include path:
+
+```sh
+clang -O2 -Iruntime -ffunction-sections -fdata-sections -Wl,--gc-sections \
+  -fsanitize=undefined -fsanitize-trap=undefined tests/texture_memo.c -o build/texture_memo
+build/texture_memo
+```
+
+The fixture passed on Linux and Windows (Clang IR internalization of unused
+renderer entry points on Windows). A separate instrumented Windows build
+repeated every fast hit with a full locked lookup and compared view, sampler
+and layout. The last complete counter block reported 1,486,626 matches
+in 2,250,000 bindings during the moving-camera route. No mismatch occurred.
+This measures eligible work, not a speedup. The hash still places all
+variants of a handle in one slot. A shadow-table comparison across two
+million lookups found only 138 same-handle variant misses. No hash change.
+
+On the same Iris Xe setup the default run averaged 18.1 FPS (10.7 low)
+versus 12.0 FPS (7.4 low) in lazy mode from frame 1021. Minimum available
+system memory was 717 MiB and 0 MiB respectively. Sampled process private
+peaks were 3615 and 3592 MiB. Reject this pair for performance decisions.
+Repeat in alternating order with comparable headroom and matching camera
+windows before considering any default change. No 4 GB hardware conclusion.
