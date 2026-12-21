@@ -5,7 +5,8 @@
 
 --split-ab compares only complete 60-interval windows wholly inside (low, high]
 whose presents all reported the same XC2_AB side. Mixed windows stay in the overall
-summary, not in either side. A window maximum or average cannot give a 1% low.
+summary, not in either side. GPU, fence and memory summaries only use matching
+telemetry from the same complete windows. A window maximum or average cannot give a 1% low.
 
 `mem: dirty` lines (vk_memory.c dirty census) are summarised per pool class (CPU_CACHED, CPU_UNCACHED, other): what
 a device-local mirror of buffer-bound pools would upload per frame and per submit, FlushMappedRange use, mirror size.
@@ -79,6 +80,8 @@ def main():
     if lo >= hi:
         ap.error("low must be less than high")
     by_side = [[], []]
+    telemetry = [[], []]
+    pending = None
     excluded = 0
     fr, fps, mx, gpu, vram, ram, bound = None, [], [], [], [], [], {}
     dirty, dframes, dlast = [], [], None
@@ -87,6 +90,7 @@ def main():
     frame_count = 0
     for line in open(args.log, encoding='utf-8', errors='replace'):
         if line.startswith('run_game:'):
+            pending = last_interval = None
             print(line.rstrip())
         elif m := MEMCLASS.search(line):
             print(m[1])
@@ -98,6 +102,7 @@ def main():
             if dlast is not None and lo < dlast <= hi:
                 dframes += [tuple(float(x) for x in t.split('/')) for t in m[1].split()]
         elif m := PERF.search(line):
+            pending = last_interval = None
             f = int(m[1])
             if lo < f <= hi:
                 # runtime/perf.c prints the number of timed intervals as the
@@ -109,6 +114,7 @@ def main():
                     # window can include an untimed present; only use full windows.
                     b = int(count[1]) if count else -1
                     if n == 60 and f - n >= lo and b in (0, n):
+                        pending = f, int(b == n)
                         by_side[int(b == n)].append((float(m[2]), float(m[3])))
                     else:
                         excluded += 1
@@ -120,6 +126,9 @@ def main():
                 print(f'perf {f}: {m[4]} fps max {m[3]} pacing {m[5]}% pipe {m[6]}% tex {m[7]}%')
         elif m := GPU.search(line):
             f = int(m[1])
+            if pending and pending[0] == f:
+                telemetry[pending[1]].append((float(m[2]) if m[2] else None, float(m[3]), float(m[7]), float(m[8])))
+            pending = None
             if lo < f <= hi:
                 if m[2]:
                     weight = last_interval[1] if last_interval and last_interval[0] == f else 60
@@ -144,7 +153,7 @@ def main():
               f'max frame {max(mx):.1f} ms')
     if args.split_ab:
         print(f'SUMMARY A/B: excluded {excluded} mixed, partial, untagged or invalid windows')
-        for label, windows in zip("AB", by_side):
+        for label, windows, samples in zip("AB", by_side, telemetry):
             if not windows:
                 print(f'SUMMARY {label}: no qualifying windows')
                 continue
@@ -153,6 +162,13 @@ def main():
             rate = f"{1000 / ms:.2f} fps" if ms > 0 else "n/a"
             print(f'SUMMARY {label}: windows {len(windows)}, intervals {60 * len(windows)}, '
                   f'mean {ms:.2f} ms ({rate}), max {max(mx for _, mx in windows):.2f} ms')
+            if samples:
+                times = [t for t, *_ in samples if t is not None]
+                timing = f"{sum(times) / len(times):.2f} ms" if times else "n/a"
+                print(f'SUMMARY {label} telemetry: {len(samples)}/{len(windows)} windows, '
+                      f'gpu mean {timing} ({len(times)} timed), '
+                      f'render fence mean {sum(s[1] for s in samples) / len(samples):.2f} ms, '
+                      f'ws max {max(s[2] for s in samples):.0f} MiB, private max {max(s[3] for s in samples):.0f} MiB')
     if ram:
         # perf_gpu_line uses the same denominator. Some windows lack GPU timing.
         timed = sum(n for n, _ in gpu)

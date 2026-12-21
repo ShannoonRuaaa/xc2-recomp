@@ -69,6 +69,22 @@ class PerfSummaryTest(unittest.TestCase):
                        interval(60, 20, 60), gpu(60, "10 ms", "n/a"))
         self.assertIn("gpu mean 20.00 ms", text)
 
+    def test_ab_telemetry_uses_only_paired_whole_windows(self):
+        text = summary(interval(60, 20, 60), gpu(60, "10 ms", "n/a"),
+                       interval(120, 20, 60, 5), gpu(120, "99 ms", "n/a"),
+                       interval(180, 20, 60), gpu(180, "n/a", "n/a"),
+                       interval(240, 20, 60, 60), gpu(240, "22 ms", "n/a").replace("1 ms,", "7 ms,"),
+                       interval(300, 20, 60), gpu(360, "44 ms", "n/a"), split=True)
+        self.assertIn("A telemetry: 2/3 windows, gpu mean 10.00 ms (1 timed), render fence mean 1.00 ms", text)
+        self.assertIn("B telemetry: 1/1 windows, gpu mean 22.00 ms (1 timed), render fence mean 7.00 ms", text)
+
+    def test_ab_telemetry_does_not_cross_runs_or_duplicate_samples(self):
+        text = summary(interval(60, 20, 60), "run_game: restart", gpu(60, "81 ms", "n/a"),
+                       interval(60, 20, 60, 60), gpu(60, "n/a", "n/a"), gpu(60, "88 ms", "n/a"), split=True)
+        self.assertNotIn("A telemetry", text)
+        self.assertIn("B telemetry: 1/1 windows, gpu mean n/a (0 timed)", text)
+        self.assertIn("ws max 10 MiB, private max 12 MiB", text)
+
     def test_unpaired_gpu_and_estimated_budget(self):
         text = summary(interval(60, 20, 10), gpu(120, "20 ms", "800 of 900 MiB (own allocations of the heap size)"),
                        interval(180, 20, 60), gpu(180, "10 ms", "400 of 500 MiB"))

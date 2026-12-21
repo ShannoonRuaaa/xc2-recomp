@@ -119,3 +119,49 @@ wins on a stationary scene for larger spikes in combat, wrong pixels or paging.
 - Content guard and whitespace checks passed. No Windows build, live GPU
   validation, moving gameplay or combat ran. No FPS or memory improvement is
   claimed, and no upstream PR is warranted.
+
+## Windows follow-up on fork revision 72f53d8
+
+Iris Xe, driver 32.0.101.7095, i5-1240P, 16 GB, Windows Balanced.
+The isolated Windows build used this runtime and existing generated 3.0.1
+game objects. The menu reports 0.1.15. The machine's memory channel layout
+was not verified. This is a scheduling experiment, not target validation.
+
+Used the copied Salvage Deck profile and input sequence in DOT-HANDOFF.md.
+The log confirmed right stick at frame 1000, 1920x1080 output and swapchain,
+100 percent scene scale, FIFO, 30 FPS limit, automatic frame guard, imported
+pools and no frame generation. FSR 3 was off. The bilinear presentation
+setting had equal input and output sizes. Both runs used the compact profile,
+HEAP_LAZY=1, MEMORY=import, MEM_RESERVE_MIB=1024, TEX_VRAM_PRESSURE=90
+and TRACE=perf (XC2_ prefix). Original save hashes matched after both runs.
+
+| Run | Private peak MiB | Working set peak MiB | Shared GPU peak MiB | Minimum system available MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Default split | 3613 | 3473 | 3207 | 1293 |
+| Alternating split | 3630 | 3561 | 3224 | 1920 |
+
+Process samples were taken about every half second and system counters about
+every five seconds. These counters can overlap. Do not sum them or infer that
+Windows and the game fit in 4 GB. The earlier 900p mirror run used different
+settings and a different route, so it cannot isolate the effect of one change.
+
+The fixed default run averaged 21.3 FPS over frames (1020, 2160]. The
+runtime's final 44.7 s segment averaged 22.5 FPS with a 16.6 FPS 1% low.
+That low applies only to the final segment. Set XC2_FT_FROM_FRAME=1021
+for full-route lows in subsequent fixed runs.
+
+For the second run set XC2_AB=5, XC2_SPLIT_ALT=ab, XC2_SPLIT_ALT_DRAWS=32,
+XC2_SPLIT_ALT_US=500. Leave XC2_SPLIT_ALT_FIRST off. Analyze with
+`python tools/perf_summary.py camera.log 1020 2580 --split-ab`.
+
+| Split policy | Whole windows | FPS | Mean interval ms | Mean GPU ms | Mean render fence wait ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 64 draws / 1000 us | 9 | 20.17 | 49.57 | 36.89 | 29.40 |
+| 32 draws / 500 us | 9 | 18.90 | 52.91 | 40.11 | 31.09 |
+
+Eight mixed windows were excluded. GPU and fence times overlap. This one
+alternating run did not show an improvement. Camera angles differed between
+arms, so retain the default pending matched-view repeats. Even the faster
+arm exceeded 33.33 ms in GPU time alone. Measure full-resolution passes and
+volumetric work at fixed poses before changing scheduling again. Combat,
+the 4 GB i3 and hardware-specific AMD behavior remain unverified.
