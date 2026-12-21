@@ -36,6 +36,7 @@
 #include <SDL3/SDL_messagebox.h>
 
 #include "platform.h"
+#include "cgroup_memory.h"
 
 // The write-watch ABI of Linux 6.7 (uapi linux/fs.h and linux/userfaultfd.h), for headers older than it: the release
 // builds against the Steam Runtime's 5.10 headers and runs on newer kernels. The kernel refuses what it lacks at run time.
@@ -1779,10 +1780,15 @@ void plat_gpu_load(PlatLoad *l, float *load_pct, float *vram_used_mb) {
     if (read_u64_file(path, &v)) *vram_used_mb = (float)(v >> 20);
 }
 
+uint64_t plat_ram_limit(void) {
+    return cgroup_ram("/sys/fs/cgroup", "/proc/self/cgroup", 0).limit;
+}
+
 uint64_t plat_available_ram(uint64_t pending_commit) {
     (void)pending_commit;   // MemAvailable reports physical capacity, not commit room.
     FILE *f = fopen("/proc/meminfo", "r");
-    if (!f) return UINT64_MAX;
+    uint64_t room = cgroup_ram("/sys/fs/cgroup", "/proc/self/cgroup", 1).room;
+    if (!f) return room;
     char line[128];
     unsigned long long kb;
     uint64_t bytes = UINT64_MAX;
@@ -1793,7 +1799,7 @@ uint64_t plat_available_ram(uint64_t pending_commit) {
         }
     }
     fclose(f);
-    return bytes;
+    return bytes < room ? bytes : room;
 }
 
 void plat_mem_info(float *used_mb, float *total_mb, float *proc_mb) {

@@ -1721,6 +1721,8 @@ void plat_gpu_load(PlatLoad *l, float *load_pct, float *vram_used_mb) {
     free(it);
 }
 
+uint64_t plat_ram_limit(void) { return UINT64_MAX; }
+
 uint64_t plat_available_ram(uint64_t pending_commit) {
     MEMORYSTATUSEX ms = {.dwLength = sizeof ms};
     if (!GlobalMemoryStatusEx(&ms)) return UINT64_MAX;

@@ -5,9 +5,11 @@
 unsigned rt_trace;
 static int enable, capture, host_import = 1;
 static const char *mode;
+static uint64_t limit = UINT64_MAX;
+uint64_t plat_ram_limit(void) { return limit; }
 
 void rt_log(const char *fmt, ...) { (void)fmt; }
-void plat_mem_info(float *used, float *total, float *proc) { *used = *proc = 0; *total = 4096; }
+void plat_mem_info(float *used, float *total, float *proc) { *used = *proc = 0; *total = 16384; }
 int rt_knob(const char *name, const char *def) { (void)name; return atoi(def); }
 const char *cfg_value(const char *key) {
     assert(!strcmp(key, "XC2_MEMORY"));
@@ -18,6 +20,7 @@ const char *cfg_get(const char *key) {
     return NULL;
 }
 int cfg_bool(const char *key) {
+    if (!strcmp(key, "XC2_MEM_MIRROR_RETRY")) return 0;
     assert(!strcmp(key, "XC2_PERF_CENSUS"));
     return enable;
 }
@@ -32,6 +35,13 @@ static void check(int expected) {
 }
 
 int main(void) {
+    mode = "auto";
+    check(0);
+    assert(vk_mirror_on);
+    limit = 4ull << 30;
+    check(0);
+    assert(!vk_mirror_on);
+    // A requested mirror still takes priority over automatic selection below.
     mode = "import";
     enable = 1;
     check(0);

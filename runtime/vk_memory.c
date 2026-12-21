@@ -1879,10 +1879,17 @@ static void mirror_mode(int discrete, int host_import, uint32_t vendor, int gpu_
     // the Iris Xe), so an 8 GB machine would page instead of losing a quarter of its frame rate.
 #define UMA_MIRROR_MB 11000.0f   // a "12 GB" machine reports a little less
     float ram_used, ram_total = 0, ram_proc;
-    if (!discrete) plat_mem_info(&ram_used, &ram_total, &ram_proc);
+    if (!discrete) {
+        plat_mem_info(&ram_used, &ram_total, &ram_proc);
+        uint64_t limit = plat_ram_limit();
+        if (limit != UINT64_MAX && (limit >> 20) < ram_total) {
+            ram_total = (float)(limit >> 20);
+            rt_log("mem: using %.0f MiB RAM limit for automatic UMA mirror selection", ram_total);
+        }
+    }
     int mode = discrete || (!shadow_is_on() && ram_total >= UMA_MIRROR_MB);
     char uma_why[96];
-    snprintf(uma_why, sizeof uma_why, "auto, uma with %.1f GiB of system memory", ram_total / 1024.0f);
+    snprintf(uma_why, sizeof uma_why, "auto, uma with %.1f GiB RAM budget", ram_total / 1024.0f);
     const char *why = discrete ? "auto, discrete gpu" : shadow_is_on() ? "auto, uma with shadow storage" : uma_why;
     if (strcmp(e, "auto")) {
         if (!strcmp(e, "import")) mode = 0, why = "XC2_MEMORY=import";

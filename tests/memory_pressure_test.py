@@ -11,6 +11,10 @@ def main():
     flags = ["-Iruntime", "-I" + os.getenv("VMA_INCLUDE", "/usr/include/vma"), "-O1",
              "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"]
     with tempfile.TemporaryDirectory() as tmp:
+        for case in ("cgroup_memory", "perf_census"):
+            exe = Path(tmp) / case
+            subprocess.run(["clang", *flags, f"tests/{case}.c", "-lm", "-o", exe], cwd=ROOT, check=True)
+            subprocess.run([exe], cwd=tmp, check=True, timeout=15)
         for case in ("commit", "texture", "headroom", "recording", "mirror"):
             exe = Path(tmp) / case
             sources = [f"tests/{case}_pressure.c"]

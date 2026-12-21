@@ -247,3 +247,27 @@ system memory was 717 MiB and 0 MiB respectively. Sampled process private
 peaks were 3615 and 3592 MiB. Reject this pair for performance decisions.
 Repeat in alternating order with comparable headroom and matching camera
 windows before considering any default change. No 4 GB hardware conclusion.
+
+## Linux memory limits
+
+On Linux the automatic integrated GPU mirror decision uses the smaller of
+physical RAM and the visible cgroup v2 memory ceiling. A container with a
+4 GiB ceiling on a 16 GiB host therefore stays below the automatic mirror
+threshold. Explicit memory modes still override selection. When the RAM
+reserve is enabled, mirrors, spare blocks and texture pressure checks use
+the smaller of system MemAvailable and the remaining room under each
+visible memory.high or memory.max. Each parent has its own memory.current
+including sibling workloads. This is conservative because some charged
+file cache may be reclaimable. Physical RAM telemetry remains unchanged.
+
+This covers the standard /sys/fs/cgroup unified mount and paths visible
+through /proc/self/cgroup. Hidden ancestors, other mounts and cgroup v1
+are outside this check. Unavailable or unlimited counters impose no extra
+bound. These checks neither enforce a process memory cap nor guarantee
+that the game and OS fit in 4 GiB.
+
+Run `VMA_INCLUDE=/path/to/vma python3 tests/memory_pressure_test.py`
+with Clang, Vulkan and SDL3 headers. The fixtures model nested limits,
+unlimited and missing counters, exhausted budgets, and a 4 GiB constraint
+on a simulated 16 GiB host. The live WSL check saw an unlimited cgroup.
+No guest data or privileged cgroup configuration is required.

@@ -438,7 +438,9 @@ void plat_cpu_load(PlatLoad *l, float *total_pct, float *proc_pct, float *temp_c
 // Since the previous call on l: the busiest GPU engine type in percent (as Task Manager shows it), and the adapter's
 // dedicated memory in use in MB. Any GPU vendor.
 void plat_gpu_load(PlatLoad *l, float *load_pct, float *vram_used_mb);
-// Bytes of readily available RAM, also bounded by commit room on Windows. Unknown = UINT64_MAX.
+// Additional RAM ceiling for allocation policy, in bytes. UINT64_MAX if unknown or unlimited.
+uint64_t plat_ram_limit(void);
+// Available RAM bounded by commit room on Windows or cgroup headroom on Linux. Unknown = UINT64_MAX.
 // A deferred commitment reduces commit room only. It has no resident pages yet.
 static inline uint64_t plat_ram_room(uint64_t physical, uint64_t commit, uint64_t pending) {
     if (commit == UINT64_MAX) return physical;
