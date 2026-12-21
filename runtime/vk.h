@@ -42,7 +42,7 @@ typedef struct VkCtx {
     int has_custom_border_color, has_eds, has_eds2, has_eds3, has_vertex_input_dynamic_state,
         has_conditional_rendering, has_transform_feedback, has_provoking_vertex, has_device_fault, has_memory_budget,
         has_robustness2, has_buffer_device_address, has_fragment_shader_interlock, has_buffer_marker,
-        has_astc_ldr, has_barycentric;       // optional features enabled only when reported
+        has_astc_ldr, has_barycentric, has_pipeline_stats;       // optional features enabled only when reported
     // Feedback loops (maxwell.md 1.9, vk_exec_draw.c feedback_prepare): a draw samples a target of its open pass that
     // an earlier draw of the pass wrote. XC2_FEEDBACK=0: VK_FEEDBACK_OFF (sampled in GENERAL without a barrier, the
     // old behaviour); VK_FEEDBACK_LAYOUT with VK_EXT_attachment_feedback_loop_layout and dynamicRenderingLocalRead
@@ -485,6 +485,13 @@ void rt_write_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h)
 // Fence values are ctx->timeline values: each submission signals the next one, in submit order. A value counts as done
 // once the GPU reached it and the completion thread ran its side effects. Guest or host threads.
 void vk_sync_texture_release(const tex_t *t);  // serialize a synchronous release with draw recording and submission
+// Optional pass timestamps. Recording runs under the submission lock.
+extern int vk_pass_timing;
+void vk_pass_time_draw(uint64_t program);
+void vk_pass_time_begin(VkCommandBuffer cb, uint32_t serial, uint32_t w, uint32_t h, uint32_t layers,
+                        uint32_t colors, uint32_t depth, uint64_t draws);
+void vk_pass_time_end(VkCommandBuffer cb, uint64_t fence, uint64_t draws);
+
 void vk_sync_start(void);                  // vk_init (fatal without a device) and the completion thread; idempotent
 uint64_t vk_sync_submit(const uint64_t *handles, int n);   // records with vk_exec_record, submits; returns the value
 uint64_t vk_sync_reserve(void);            // asynchronous replay: the value the next queued submission signals

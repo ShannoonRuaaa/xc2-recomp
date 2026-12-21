@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cfg.h"
 #include "gfx.h"
 #include "host.h"
 #include "nvn_api.h"
@@ -94,6 +95,8 @@ static void ts_setup(VkCtx *c) {
 }
 
 typedef struct { uint32_t pair; uint64_t frame; } TsRead;
+
+#include "vk_pass_time.h"
 
 void vk_sync_frame_mark(uint64_t frame) { __atomic_store_n(&ts_frame, frame + 1, __ATOMIC_RELAXED); }
 
@@ -236,7 +239,11 @@ void vk_sync_start(void) {
                                       .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
                                       .queueFamilyIndex = c->gfx_family};
         if (vkCreateCommandPool(c->device, &pi, NULL, &cmd_pool) != VK_SUCCESS) rt_fatal("vk: submission command pool");
-        if (!ts_state && perf_gpu_timing()) ts_setup(c);
+        int stride = cfg_int("XC2_PASS_TIME");
+        if (stride < 0 || stride > 3600) stride = 0;
+        if (!ts_state && (perf_gpu_timing() || stride)) ts_setup(c);
+        if (stride) pass_setup(c, stride, cfg_int("XC2_PASS_TIME_WIDTH"), cfg_int("XC2_PASS_TIME_HEIGHT"),
+                               cfg_bool("XC2_PASS_FRAGMENTS"));
         perf_gpu_stats = gpu_stats;
         uint64_t now = 0;
         vkGetSemaphoreCounterValue(c->device, c->timeline, &now);
@@ -514,6 +521,7 @@ void vk_sync_shutdown(void) {
         VkCtx *c = vk_ctx();
         if (c && cmd_pool) vkDestroyCommandPool(c->device, cmd_pool, NULL);
         perf_gpu_stats = NULL;
+        pass_shutdown(c);
         if (c && ts_pool) vkDestroyQueryPool(c->device, ts_pool, NULL);
         ts_pool = VK_NULL_HANDLE;
         ts_state = 0;

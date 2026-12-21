@@ -627,6 +627,9 @@ static void pass_open(VkExec *ex, uint32_t fbl) {
                           .pColorAttachments = ca,
                           .pDepthAttachment = ex->pass_depth ? &da : NULL,
                           .pStencilAttachment = ex->pass_stencil ? &sa : NULL};
+    if (vk_pass_timing)
+        vk_pass_time_begin(ex->cb, ex->pass_serial, ex->pass_w, ex->pass_h, ex->pass_layers,
+                           ex->pass_ncolor, !!ex->pass_depth, vk_exec_frame.draws);
     vkCmdBeginRendering(ex->cb, &ri);
     vk_exec_frame.passes++;
     ex->recorded++;
@@ -637,6 +640,7 @@ void vk_exec_pass_end(VkExec *ex) {
     if (!ex->in_pass) return;
     vk_exec_oq_pass_end(ex);
     vkCmdEndRendering(ex->cb);
+    if (vk_pass_timing) vk_pass_time_end(ex->cb, ex->fence, vk_exec_frame.draws);
     ex->recorded++;
     ex->in_pass = 0;
     for (int i = 0; i < ex->pass_ncolor && i < 8; i++)   // stand-ins of 3D BC targets go to their textures

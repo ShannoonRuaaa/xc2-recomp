@@ -446,6 +446,7 @@ static int create_device(void) {
     g_vk.has_barycentric = g_vk.has_barycentric && c->barycentric.fragmentShaderBarycentric;
     g_vk.has_buffer_device_address = c->f12.bufferDeviceAddress;
     g_vk.has_astc_ldr = h->textureCompressionASTC_LDR;
+    g_vk.has_pipeline_stats = h->pipelineStatisticsQuery;
     {
         const char *e = cfg_get("XC2_FEEDBACK");
         int layout_ok = has_fbl && has_lr && c->fbl.attachmentFeedbackLoopLayout && c->lr.dynamicRenderingLocalRead;

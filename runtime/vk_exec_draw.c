@@ -2817,6 +2817,7 @@ static int finish_draw(VkExec *ex, const VkPipeState *s, VkPipeline p, const VkP
     bind_resources(ex, info);
     if (fbl & ex->fb_dirty) feedback_barrier(ex);
     feedback_written(ex, s);
+    if (vk_pass_timing && ex->prog) vk_pass_time_draw(ex->prog->serial);
     bind_vertex_buffers(ex);
     if (vk_dump_armed) vk_dump_draw(ex, s, p, info);
     vk_exec_oq_draw(ex);

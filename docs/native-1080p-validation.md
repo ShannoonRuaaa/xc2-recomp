@@ -165,3 +165,49 @@ arms, so retain the default pending matched-view repeats. Even the faster
 arm exceeded 33.33 ms in GPU time alone. Measure full-resolution passes and
 volumetric work at fixed poses before changing scheduling again. Combat,
 the 4 GB i3 and hardware-specific AMD behavior remain unverified.
+
+## Measuring individual rendering passes
+
+Keep profiling separate from FPS comparisons. XC2_PASS_TIME=N samples
+every Nth frame (1 to 3600, default 0 disables it). XC2_PASS_TIME_WIDTH
+and XC2_PASS_TIME_HEIGHT select exact render dimensions. Each zero is a
+wildcard. Filtering happens before recording queries. XC2_PASS_FRAGMENTS=1
+also requests fragment invocations where pipeline statistics are enabled.
+All four settings apply at restart. Query slots stay busy until the submission
+completes. A busy ring drops a sample instead of waiting for a slot.
+
+For a fixed view use the first three input events in DOT-HANDOFF.md, omit
+the right stick and set XC2_FT_FROM_FRAME=1021. Keep the compact import
+settings above. Use a separate process and fresh profile copy for each run.
+
+1. Run without pass sampling for the FPS baseline.
+2. Set XC2_PASS_TIME=24, XC2_PASS_TIME_WIDTH=480 and XC2_PASS_TIME_HEIGHT=544.
+   Use `python tools/pass_time.py volume.log --start 1021 --end 1656 --by-program`.
+3. For the full-resolution run change the filters to 1920 and 1080 and enable
+   fragment counters. Append `--fragments` to the analyzer command if supported.
+
+Each group reports its summed intervals per accepted frame, counting zero
+when absent in a frame with other valid samples. Frames with no matching
+pass are reported separately and excluded. Program serials are local to one
+run. Queries include dependencies. Invocations can include helper lanes.
+A dimension alone cannot identify a shader or prove work is redundant.
+
+On the same Iris Xe, each filtered run captured all 27 scheduled frames
+in the interval above. The 1920x1080 five-color pass without depth averaged
+2.913 ms and 2,073,600 fragment invocations. At 480x544, the single-program
+three-color pass with depth averaged 1.081 ms. The mixed one-color group
+with depth averaged 1.380 ms. These groups are candidates for shader and
+bandwidth analysis. TotK's fragment barrier merging depends on feedback
+and storage-access guarantees that these timings cannot establish.
+
+With profiling off, the fixed view from frame 1021 measured 786 frames in
+30.2 seconds, 26.0 FPS mean and 21.9 FPS 1% low, with two frames over 50 ms.
+Sampled process private peak was 3413 MiB, working set 3343 MiB, shared GPU
+3041 MiB, minimum system available 1376 MiB. The volume-only run had a
+17.9 FPS low and full-resolution fragment counting a 10.1 FPS low. The
+unfiltered prototype had a 5.4 FPS low. These independent runs illustrate
+instrumentation cost and are not evidence of a renderer speedup.
+
+Windows and Linux checks used the mock Vulkan fixture in tests/pass_time.c
+with Clang trapping undefined behavior and `python tests/pass_time_test.py`.
+Only Windows was tested on a physical GPU for this experiment.
